@@ -11,9 +11,9 @@ import { z } from 'npm:zod@4.6.7'
 
 // Modèles modifiables sans redéployer (secrets Supabase) :
 // - CELLAR_MODEL : accords, cuisine, équilibre, invités. Haiku 5.5, le moins cher (~0,10 $ / 0,50 $ par million de tokens).
-// - CELLAR_SCAN_MODEL : lecture d'étiquette + fenêtre de garde, là où la précision compte. Sonnet 5.5 (~2 $ / 10 $).
+// - CELLAR_SCAN_MODEL : lecture d'étiquette + fenêtre de garde. Haiku 5.5 aussi (claude-sonnet-5-5 si la lecture manque de précision).
 const MODEL = Deno.env.get('CELLAR_MODEL') || 'claude-haiku-5-5'
-const SCAN_MODEL = Deno.env.get('CELLAR_SCAN_MODEL') || 'claude-sonnet-5-5'
+const SCAN_MODEL = Deno.env.get('CELLAR_SCAN_MODEL') || 'claude-haiku-5-5'
 
 const COLORS = ['rouge', 'blanc', 'rosé', 'bulles', 'doux', 'autre'] as const
 // Régions françaises (mêmes noms que l'app, pour la carte « Tour de France »)
