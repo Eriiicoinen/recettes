@@ -4,10 +4,15 @@
 // POST { action: 'cook', wine_id }                                 → { recipes, ideas }    (que cuisiner avec ce vin)
 // POST { action: 'balance' }                                       → { summary, gaps, buy } (équilibre de la cave)
 // POST { action: 'event', guests, menu }                           → { plan, missing, tip } (repas avec invités)
+// POST { action: 'scan_many', images, kind: 'photo'|'facture' }    → { items }  (plusieurs vins, ou facture)
+// POST { action: 'week' }                                          → { plan, tip } (une bouteille par repas de la semaine)
+// POST { action: 'to_shopping', items }                            → { added } (vers la liste de courses de Recettes)
+// POST { action: 'catalog', images?, text? }                       → { summary, picks } (foire aux vins)
 import Anthropic from 'npm:@anthropic-ai/sdk@1.10.0'
 import { zodOutputFormat } from 'npm:@anthropic-ai/sdk@1.10.0/helpers/zod'
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2.119.2'
 import { z } from 'npm:zod@4.6.7'
+import { periodOf, type StoredPeriod } from '../_shared/period.ts'
 
 // Modèles modifiables sans redéployer (secrets Supabase) :
 // - CELLAR_MODEL : accords, cuisine, équilibre, invités. Haiku 5.5, le moins cher (~0,10 $ / 0,50 $ par million de tokens).
@@ -77,21 +82,58 @@ const wineSchema = z.object({
   estimated: z.array(z.string()).describe('Noms des champs NON lus sur l\'étiquette mais déduits (ex. ["grapes","drink_from","peak_from","peak_until","drink_until","serving_temp","decant_minutes","profile"])'),
 })
 
-async function scan(body: { image?: { media_type?: string; data?: string } }) {
-  const im = body.image
-  if (!im?.data || !IMAGE_TYPES.includes(im.media_type as typeof IMAGE_TYPES[number])) throw new UserError('Photo manquante ou format non pris en charge.')
-  if (im.data.length > 7_000_000) throw new UserError('Photo trop lourde.')
+type Img = { media_type?: string; data?: string }
+
+/** Photos reçues (1 à maxN) → blocs image pour Claude. */
+function imageBlocks(body: { image?: Img; images?: Img[] }, maxN: number): Anthropic.ImageBlockParam[] {
+  const list = (Array.isArray(body.images) && body.images.length ? body.images : body.image ? [body.image] : []).slice(0, maxN)
+  if (!list.length) throw new UserError('Photo manquante.')
+  return list.map((im) => {
+    if (!im?.data || !IMAGE_TYPES.includes(im.media_type as typeof IMAGE_TYPES[number])) throw new UserError('Format de photo non pris en charge.')
+    if (im.data.length > 7_000_000) throw new UserError('Photo trop lourde.')
+    return { type: 'image', source: { type: 'base64', media_type: im.media_type as typeof IMAGE_TYPES[number], data: im.data } }
+  })
+}
+
+const READ_RULES = (year: number) => `- Recopie fidèlement ce qui est écrit (domaine, cuvée, appellation, millésime, degré, contenance). Ce qui est illisible reste null plutôt qu'inventé.
+- Complète avec tes connaissances ce qui n'est pas écrit : région, cépages typiques, fenêtre de garde (années, en tenant compte du millésime et du style ; nous sommes en ${year}), température de service, aération, style, 3 accords. Liste ces champs dans « estimated ».`
+
+async function scan(body: { image?: Img; images?: Img[] }) {
+  const blocks = imageBlocks(body, 2)
   const year = new Date().getFullYear()
   const wine = await ask(wineSchema, `${SOMMELIER}
-Tu lis l'étiquette d'une bouteille en photo et tu remplis sa fiche de cave.
-- Recopie fidèlement ce qui est écrit (domaine, cuvée, appellation, millésime, degré, contenance). Ce qui est illisible reste null plutôt qu'inventé.
-- Complète avec tes connaissances ce qui n'est pas sur l'étiquette : région, cépages typiques, fenêtre de garde (années, en tenant compte du millésime et du style ; nous sommes en ${year}), température de service, aération, style, 3 accords. Liste ces champs dans « estimated ».
+Tu lis l'étiquette d'une bouteille en photo et tu remplis sa fiche de cave. S'il y a deux photos, la seconde est la contre-étiquette de la même bouteille : sers-t'en pour les cépages, le degré, la contenance et les conseils du domaine.
+${READ_RULES(year)}
 - Si la photo n'est pas une étiquette de vin, readable = false.`, [
-    { type: 'image', source: { type: 'base64', media_type: im.media_type as typeof IMAGE_TYPES[number], data: im.data } },
-    { type: 'text', text: 'Fiche de ce vin.' },
+    ...blocks,
+    { type: 'text', text: blocks.length > 1 ? 'Fiche de ce vin (étiquette puis contre-étiquette).' : 'Fiche de ce vin.' },
   ], 'medium', SCAN_MODEL)
   if (!wine.readable) throw new UserError('Je ne lis pas d\'étiquette de vin sur cette photo. Rapproche-toi et évite les reflets.')
   return { wine }
+}
+
+const manySchema = z.object({
+  items: z.array(wineSchema.omit({ readable: true }).extend({
+    quantity: z.number().int().describe('Nombre de bouteilles de ce vin (visibles sur la photo, ou indiquées sur la facture)'),
+  })).describe('Un élément par vin différent ; vide si aucun vin lisible'),
+})
+
+/** Plusieurs vins sur une photo (rang de casier, carton) ou une facture / un bon de commande. */
+async function scanMany(body: { image?: Img; images?: Img[]; kind?: string }) {
+  const blocks = imageBlocks(body, 4)
+  const year = new Date().getFullYear()
+  const invoice = body.kind === 'facture'
+  const out = await ask(manySchema, `${SOMMELIER}
+${invoice
+    ? 'Tu lis une facture, un ticket ou un bon de commande de vins (une ou plusieurs pages) et tu crées une fiche par vin acheté, avec la quantité achetée. Ignore les articles qui ne sont pas du vin.'
+    : 'Tu lis une photo montrant plusieurs bouteilles (étiquettes visibles) et tu crées une fiche par vin différent, avec le nombre de bouteilles identiques visibles.'}
+${READ_RULES(year)}`, [
+    ...blocks,
+    { type: 'text', text: invoice ? 'Vins de cette facture.' : 'Vins sur cette photo.' },
+  ], 'medium', SCAN_MODEL)
+  const items = out.items.filter((i) => i.appellation || i.producer || i.cuvee).map((i) => ({ ...i, quantity: Math.max(1, Math.min(48, i.quantity || 1)) }))
+  if (!items.length) throw new UserError(invoice ? 'Je ne trouve pas de vin sur cette facture.' : 'Je ne lis aucune étiquette sur cette photo.')
+  return { items }
 }
 
 // ------------------------------------------------------------------ inventaire
@@ -123,6 +165,16 @@ async function inventory(db: SupabaseClient, includeReserved = false) {
 
 // ------------------------------------------------------------------ accords
 
+/** Accords déjà goûtés et notés 4 ou 5 : ils comptent plus que la théorie. */
+async function validatedPairings(db: SupabaseClient) {
+  const { data } = await db.from('cellar_movements').select('dish, rating, cellar_wines(appellation, cuvee, producer, color, vintage)')
+    .eq('kind', 'out').gte('rating', 4).not('dish', 'is', null).order('at', { ascending: false }).limit(40)
+  return (data ?? []).map((m) => {
+    const w = m.cellar_wines as unknown as { appellation: string | null; cuvee: string | null; producer: string | null; color: string } | null
+    return w ? `- ${m.dish} + ${[w.appellation, w.cuvee, w.producer].filter(Boolean).join(' ')} (${w.color}) : ${m.rating}/5` : ''
+  }).filter(Boolean).join('\n') || '(aucun pour l\'instant)'
+}
+
 const pairSchema = z.object({
   picks: z.array(z.object({ wine_id: z.string(), why: z.string() })).describe('0 à 3 vins DE LA CAVE, du meilleur au moins bon ; uniquement des id de la liste'),
   buy: z.object({ name: z.string(), color: z.enum(COLORS), why: z.string() }).nullable().describe('Le vin idéal à acheter si rien dans la cave ne va vraiment ; sinon null'),
@@ -138,10 +190,10 @@ async function pair(db: SupabaseClient, body: { dish?: string; recipe_id?: strin
       .select('name, category, recipe_ingredients(ingredients(name))').eq('id', body.recipe_id).maybeSingle()
     if (r) details = `Catégorie : ${r.category}. Ingrédients : ${(r.recipe_ingredients as unknown as { ingredients: { name: string } }[]).map((x) => x.ingredients.name).join(', ')}`
   }
-  const inv = await inventory(db)
+  const [inv, validated] = await Promise.all([inventory(db), validatedPairings(db)])
   const out = await ask(pairSchema, `${SOMMELIER}
-Choisis dans SA cave les bouteilles qui vont le mieux avec le plat. À accord égal, préfère les bouteilles à boire en priorité (passées, à boire cette année, à leur apogée) et n'ouvre pas une bouteille « à garder » sauf si c'est vraiment l'accord parfait. Si aucun vin de la cave ne va vraiment, picks peut être vide et propose quoi acheter.`, [
-    { type: 'text', text: `Plat : ${dish}\n${details}\n\nMa cave :\n${inv.text}` },
+Choisis dans SA cave les bouteilles qui vont le mieux avec le plat. À accord égal, préfère les bouteilles à boire en priorité (passées, à boire cette année, à leur apogée) et n'ouvre pas une bouteille « à garder » sauf si c'est vraiment l'accord parfait. Si un de SES accords validés (déjà goûtés et bien notés) correspond au plat et que ce vin ou un vin proche est en cave, privilégie-le et dis-le. Si aucun vin de la cave ne va vraiment, picks peut être vide et propose quoi acheter.`, [
+    { type: 'text', text: `Plat : ${dish}\n${details}\n\nMa cave :\n${inv.text}\n\nMes accords validés :\n${validated}` },
   ])
   const ids = new Set(inv.wines.map((w) => w.id))
   return { ...out, picks: out.picks.filter((p) => ids.has(p.wine_id)) }
@@ -223,6 +275,109 @@ Prépare le fil des vins d'un repas avec invités, de l'apéritif au dessert, en
   return { ...out, plan: out.plan.map((p) => ({ ...p, wine_id: p.wine_id && ids.has(p.wine_id) ? p.wine_id : null })) }
 }
 
+// ------------------------------------------------------------------ semaine
+
+const parisToday = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/Paris' })
+
+const weekSchema = z.object({
+  plan: z.array(z.object({
+    week_item_id: z.string(),
+    wine_id: z.string().nullable().describe('id d\'un vin de la cave, ou null si le repas ne mérite pas d\'ouvrir une bouteille ou si rien ne va'),
+    why: z.string(),
+  })).describe('Un élément par repas de la liste'),
+  tip: z.string().nullable().describe('Une phrase : ce qu\'il faut remonter de la cave ou acheter pour la semaine'),
+})
+
+/** Une bouteille par repas de la semaine qui le mérite, en piochant dans la cave sans dépasser le stock. */
+async function weekPlan(db: SupabaseClient) {
+  const from = parisToday()
+  const to = addDaysISO(from, 6)
+  const { data: rows } = await db.from('week_items').select('id, day, meal, free_text, recipes(name, category)')
+    .gte('day', from).lte('day', to).order('day')
+  const meals = (rows ?? []).map((r) => {
+    const rec = r.recipes as unknown as { name: string; category: string } | null
+    return { id: r.id as string, day: r.day as string, meal: r.meal as string, label: rec ? `${rec.name} (${rec.category})` : (r.free_text as string | null) ?? '' }
+  }).filter((m) => m.label && !/^(restes?|resto|absent)/i.test(m.label))
+  if (!meals.length) throw new UserError('Aucun repas prévu cette semaine dans Recettes.')
+  const [inv, validated] = await Promise.all([inventory(db), validatedPairings(db)])
+  const out = await ask(weekSchema, `${SOMMELIER}
+Voici les repas de sa semaine et sa cave. Pour chaque repas, propose une bouteille de SA cave si le repas s'y prête (un plat du quotidien simple peut rester sans vin ; un repas du week-end ou un plat qui appelle le vin, oui). N'utilise pas plus de bouteilles d'un vin qu'il n'en reste, préfère les bouteilles à boire en priorité, varie les couleurs, et tiens compte de ses accords validés.`, [
+    { type: 'text', text: `Repas :\n${meals.map((m) => `- week_item_id=${m.id} | ${m.day} ${m.meal} | ${m.label}`).join('\n')}\n\nMa cave :\n${inv.text}\n\nMes accords validés :\n${validated}` },
+  ])
+  // Garde-fous : id connus, stock respecté
+  const left = new Map(inv.wines.map((w) => [w.id, w.free]))
+  const byMeal = new Map(meals.map((m) => [m.id, m]))
+  const plan = out.plan.filter((p) => byMeal.has(p.week_item_id)).map((p) => {
+    let wine_id = p.wine_id && (left.get(p.wine_id) ?? 0) > 0 ? p.wine_id : null
+    if (wine_id) left.set(wine_id, left.get(wine_id)! - 1)
+    else if (p.wine_id) wine_id = null
+    const m = byMeal.get(p.week_item_id)!
+    return { ...p, wine_id, day: m.day, meal: m.meal, dish: m.label.replace(/ \([^)]*\)$/, '') }
+  })
+  return { plan, tip: out.tip }
+}
+
+function addDaysISO(iso: string, n: number) {
+  const d = new Date(`${iso}T12:00:00Z`)
+  d.setUTCDate(d.getUTCDate() + n)
+  return d.toISOString().slice(0, 10)
+}
+
+// ------------------------------------------------------------------ vers la liste de courses de Recettes
+
+async function toShopping(db: SupabaseClient, userId: string, body: { items?: unknown }) {
+  const labels = (Array.isArray(body.items) ? body.items : []).map((s) => String(s).trim()).filter(Boolean).slice(0, 30)
+  if (!labels.length) throw new UserError('Rien à ajouter.')
+  const { data: m } = await db.from('household_members').select('household_id, households(week_start_dow)').eq('user_id', userId).order('joined_at').limit(1).maybeSingle()
+  if (!m) throw new UserError('Foyer introuvable.')
+  const householdId = m.household_id as string
+  const [{ data: periods }, { data: aisles }] = await Promise.all([
+    db.from('periods').select('start, days').eq('household_id', householdId),
+    db.from('aisles').select('id, name').eq('household_id', householdId),
+  ])
+  const dow = (m.households as unknown as { week_start_dow: number } | null)?.week_start_dow ?? 1
+  const week = periodOf(parisToday(), dow, (periods ?? []) as StoredPeriod[]).start
+  const aisle = (aisles ?? []).find((a) => /boisson/i.test(a.name))?.id ?? (aisles ?? []).find((a) => a.name === 'Autre')?.id ?? null
+  const { error } = await db.from('shopping_items').insert(labels.map((label) => ({
+    household_id: householdId, week_start: week, origin: 'manual', label: `🍷 ${label}`, aisle_id: aisle,
+  })))
+  if (error) throw error
+  return { added: labels.length }
+}
+
+// ------------------------------------------------------------------ foire aux vins
+
+const catalogSchema = z.object({
+  summary: z.string().describe('2 phrases : ce que ce catalogue peut apporter à sa cave'),
+  picks: z.array(z.object({
+    name: z.string().describe('Nom du vin tel qu\'au catalogue (appellation, domaine, millésime)'),
+    color: z.enum(COLORS),
+    quantity: z.number().int().describe('Bouteilles conseillées'),
+    priority: z.number().int().describe('1 = indispensable, 2 = bonne idée, 3 = si l\'occasion se présente'),
+    why: z.string().describe('Quel manque de la cave il comble, ou pourquoi c\'est une bonne affaire de garde'),
+  })).describe('5 à 10 vins DU CATALOGUE seulement'),
+})
+
+/** Foire aux vins : dans un catalogue (photos de pages ou texte), les vins qui comblent les manques de la cave. */
+async function catalog(db: SupabaseClient, body: { image?: Img; images?: Img[]; text?: string }) {
+  const text = typeof body.text === 'string' ? body.text.trim().slice(0, 20000) : ''
+  const blocks = body.image || (Array.isArray(body.images) && body.images.length) ? imageBlocks(body, 4) : []
+  if (!blocks.length && !text) throw new UserError('Prends en photo les pages du catalogue, ou colle la liste des vins.')
+  const inv = await inventory(db, true)
+  const since = new Date(Date.now() - 365 * 86400000).toISOString()
+  const { data: moves } = await db.from('cellar_movements').select('rating, cellar_wines(color, appellation)').eq('kind', 'out').eq('reason', 'bue').gte('at', since).limit(200)
+  const drunk = (moves ?? []).map((m) => {
+    const w = m.cellar_wines as unknown as { color: string; appellation: string | null } | null
+    return w ? `${w.color} ${w.appellation ?? ''}${m.rating ? ` (${m.rating}/5)` : ''}` : ''
+  }).filter(Boolean).join(' ; ')
+  const year = new Date().getFullYear()
+  return await ask(catalogSchema, `${SOMMELIER}
+C'est la foire aux vins. Dans le catalogue fourni, choisis les vins qui équilibreraient le mieux SA cave (couleurs, régions, vins de garde vs à boire, bulles et vins doux pour les fêtes) en tenant compte de ce qu'il boit et de ses goûts. Nous sommes en ${year}. Ne propose que des vins présents dans le catalogue. Pas de prix.`, [
+    ...blocks,
+    { type: 'text', text: `${text ? `Catalogue :\n${text}\n\n` : ''}Ma cave :\n${inv.text}\n\nCe que j'ai bu cette année : ${drunk || '(rien encore)'}` },
+  ], 'medium')
+}
+
 // ------------------------------------------------------------------
 
 Deno.serve(async (req) => {
@@ -244,6 +399,10 @@ Deno.serve(async (req) => {
       case 'cook': return json(await cook(db, body as never))
       case 'balance': return json(await balance(db))
       case 'event': return json(await eventPlan(db, body as never))
+      case 'scan_many': return json(await scanMany(body as never))
+      case 'week': return json(await weekPlan(db))
+      case 'to_shopping': return json(await toShopping(db, user.id, body as never))
+      case 'catalog': return json(await catalog(db, body as never))
       default: return json({ error: 'Action inconnue' }, 400)
     }
   } catch (e) {

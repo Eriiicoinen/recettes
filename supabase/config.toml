@@ -431,3 +431,15 @@ enabled = true
 [functions.mcp]
 # Appelé par Claude (claude.ai) : pas de jeton Supabase, le code secret dans l URL fait office d accès
 verify_jwt = false
+
+[functions.reminders]
+# Appelé par pg_cron sans jeton utilisateur : protégé par l en-tête x-reminder-key (ou un jeton vérifié dans la fonction)
+verify_jwt = false
+
+[functions.drinks]
+# Rattrapage planifié (x-reminder-key) ou utilisateur connecté (jeton vérifié dans la fonction)
+verify_jwt = false
+
+[functions.cellar-reminders]
+# Ma Cave : appelé par pg_cron (x-reminder-key) ou par l app pour un test (jeton vérifié dans la fonction)
+verify_jwt = false

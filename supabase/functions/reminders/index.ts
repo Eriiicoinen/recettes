@@ -36,7 +36,7 @@ Deno.serve(async (req) => {
   let payloadFor: (householdId: string) => Promise<Payload | null>
 
   if (fromCron) {
-    const { data, error } = await admin.from('push_subscriptions').select('endpoint, p256dh, auth, household_id, user_id')
+    const { data, error } = await admin.from('push_subscriptions').select('endpoint, p256dh, auth, household_id, user_id').eq('app', 'recettes')
     if (error) return json({ error: error.message }, 500)
     subs = data as Sub[]
     // Appel quotidien : seuls les foyers dont la semaine commence demain sont prévenus (la veille au soir)
@@ -59,7 +59,7 @@ Deno.serve(async (req) => {
     const token = (req.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '')
     const { data: { user } } = await admin.auth.getUser(token)
     if (!user) return json({ error: 'Non connecté' }, 401)
-    const { data, error } = await admin.from('push_subscriptions').select('endpoint, p256dh, auth, household_id, user_id').eq('user_id', user.id)
+    const { data, error } = await admin.from('push_subscriptions').select('endpoint, p256dh, auth, household_id, user_id').eq('user_id', user.id).eq('app', 'recettes')
     if (error) return json({ error: error.message }, 500)
     subs = data as Sub[]
     if (!subs.length) return json({ error: 'Aucun téléphone abonné : active d\'abord les notifications.' }, 404)
