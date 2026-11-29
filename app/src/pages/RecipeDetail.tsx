@@ -7,6 +7,7 @@ import {
   type Recipe, type RecipeLine, type RecipeStats,
 } from '../lib/recipes'
 import { useRealtime } from '../lib/realtime'
+import { CAVE_URL, cellarLabel, inCellar, useCellarStock } from '../lib/cellar'
 import Sheet from '../components/Sheet'
 import { deleteRecipePhotos, setRecipePhoto } from '../lib/photos'
 import { useSession } from '../lib/session'
@@ -44,6 +45,7 @@ export default function RecipeDetail() {
   const [photoBusy, setPhotoBusy] = useState(false)
   const [drinksBusy, setDrinksBusy] = useState(false)
   const [drinksError, setDrinksError] = useState('')
+  const cellar = useCellarStock(household?.id)
 
   async function askDrinks() {
     if (!recipe) return
@@ -283,7 +285,11 @@ export default function RecipeDetail() {
               {recipe.drinks.map((d, i) => (
                 <li key={i}>
                   <span className={`drink-dot ${d.style}`} aria-hidden="true" />
-                  <span><strong>{d.name}</strong> <span className="muted small">{d.style}</span><br /><span className="muted small">{d.why}</span></span>
+                  <span><strong>{d.name}</strong> <span className="muted small">{d.style}</span><br /><span className="muted small">{d.why}</span>
+                    {inCellar(d.name, d.style, cellar).map((w) => (
+                      <a key={w.id} className="in-cellar" href={`${CAVE_URL}/vin/${w.id}`}>✓ Dans ta cave : {cellarLabel(w)}{w.count > 1 ? ` (×${w.count})` : ''}</a>
+                    ))}
+                  </span>
                 </li>
               ))}
             </ul>
@@ -293,6 +299,7 @@ export default function RecipeDetail() {
             </button>
           )}
           {drinksError && <p className="error" style={{ margin: 0 }}>{drinksError}</p>}
+          {cellar.length > 0 && <a className="small" href={`${CAVE_URL}/accueil`}>🍷 Choisir dans Ma Cave ({cellar.reduce((n, w) => n + w.count, 0)} bouteilles)</a>}
         </div>
       )}
 

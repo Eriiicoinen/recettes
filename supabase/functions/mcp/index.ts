@@ -4,6 +4,7 @@
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2.119.2'
 import { guessAisleName } from '../_shared/aisleRules.ts'
 import { periodOf, type StoredPeriod } from '../_shared/period.ts'
+import { callCellarTool, CELLAR_TOOLS } from './cellar.ts'
 
 const APP_URL = 'https://eriiicoinen.github.io/recettes/#'
 const SUPPORTED_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26']
@@ -180,6 +181,7 @@ async function toolDefinitions(ctx: Ctx) {
       },
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
+    ...CELLAR_TOOLS,
   ]
 }
 
@@ -454,6 +456,8 @@ async function handle(msg: RpcMessage, ctx: Ctx): Promise<unknown | null> {
         instructions:
           "Carnet de recettes familial et menu de la semaine. Utilise add_recipe quand l'utilisateur veut garder une recette, " +
           "search_recipes puis get_recipe pour retrouver une recette existante, get_week pour voir le menu et add_to_week pour le remplir, get_shopping_list et add_shopping_item pour les courses. " +
+          "Cave à vin (Ma Cave) : list_cellar pour savoir quoi ouvrir ou accorder un plat avec les bouteilles réellement en cave (choisis d'abord celles à boire vite), " +
+          "add_bottles après un achat, remove_bottle quand une bouteille est bue, cellar_journal pour les dégustations passées et l'équilibre. " +
           "Tout est en français.",
       })
     }
@@ -472,6 +476,8 @@ async function handle(msg: RpcMessage, ctx: Ctx): Promise<unknown | null> {
         if (name === 'get_week') return reply(await getWeek(ctx, args))
         if (name === 'get_shopping_list') return reply(await getShoppingList(ctx, args))
         if (name === 'add_shopping_item') return reply(await addShoppingItem(ctx, args))
+        const cellar = await callCellarTool(name, ctx, args)
+        if (cellar) return reply(cellar)
         return fail(-32602, `Outil inconnu : ${name}`)
       } catch (e) {
         return reply(text(`Erreur : ${(e as Error).message}`, true))
