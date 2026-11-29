@@ -9,8 +9,11 @@ import { zodOutputFormat } from 'npm:@anthropic-ai/sdk@1.10.0/helpers/zod'
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2.119.2'
 import { z } from 'npm:zod@4.6.7'
 
-// Modèle modifiable sans redéployer : secret CELLAR_MODEL
-const MODEL = Deno.env.get('CELLAR_MODEL') || 'claude-opus-5-5'
+// Modèles modifiables sans redéployer (secrets Supabase) :
+// - CELLAR_MODEL : accords, cuisine, équilibre, invités. Haiku 5.5, le moins cher (~0,10 $ / 0,50 $ par million de tokens).
+// - CELLAR_SCAN_MODEL : lecture d'étiquette + fenêtre de garde, là où la précision compte. Sonnet 5.5 (~2 $ / 10 $).
+const MODEL = Deno.env.get('CELLAR_MODEL') || 'claude-haiku-5-5'
+const SCAN_MODEL = Deno.env.get('CELLAR_SCAN_MODEL') || 'claude-sonnet-5-5'
 
 const COLORS = ['rouge', 'blanc', 'rosé', 'bulles', 'doux', 'autre'] as const
 // Régions françaises (mêmes noms que l'app, pour la carte « Tour de France »)
@@ -34,9 +37,9 @@ const SOMMELIER = `Tu es le caviste et sommelier personnel d'un amateur de vin f
 Tu parles français, avec un ton chaleureux et concret, sans jargon inutile. Tes raisons tiennent en une phrase courte.`
 
 /** Appel Claude avec réponse structurée ; erreurs lisibles pour l'utilisateur. */
-async function ask<T extends z.ZodType>(schema: T, system: string, content: Anthropic.ContentBlockParam[], effort: 'low' | 'medium' = 'low'): Promise<z.infer<T>> {
+async function ask<T extends z.ZodType>(schema: T, system: string, content: Anthropic.ContentBlockParam[], effort: 'low' | 'medium' = 'low', model = MODEL): Promise<z.infer<T>> {
   const response = await anthropic.messages.parse({
-    model: MODEL,
+    model,
     max_tokens: 16000,
     output_config: { effort, format: zodOutputFormat(schema) },
     system,
@@ -86,7 +89,7 @@ Tu lis l'étiquette d'une bouteille en photo et tu remplis sa fiche de cave.
 - Si la photo n'est pas une étiquette de vin, readable = false.`, [
     { type: 'image', source: { type: 'base64', media_type: im.media_type as typeof IMAGE_TYPES[number], data: im.data } },
     { type: 'text', text: 'Fiche de ce vin.' },
-  ], 'medium')
+  ], 'medium', SCAN_MODEL)
   if (!wine.readable) throw new UserError('Je ne lis pas d\'étiquette de vin sur cette photo. Rapproche-toi et évite les reflets.')
   return { wine }
 }
