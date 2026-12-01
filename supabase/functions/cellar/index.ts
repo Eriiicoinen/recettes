@@ -8,6 +8,7 @@
 // POST { action: 'week' }                                          → { plan, tip } (une bouteille par repas de la semaine)
 // POST { action: 'to_shopping', items }                            → { added } (vers la liste de courses de Recettes)
 // POST { action: 'catalog', images?, text? }                       → { summary, picks } (foire aux vins)
+// POST { action: 'prices' }                                        → { updated } (estime le prix des vins qui n'en ont pas)
 import Anthropic from 'npm:@anthropic-ai/sdk@1.10.0'
 import { zodOutputFormat } from 'npm:@anthropic-ai/sdk@1.10.0/helpers/zod'
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2.119.2'
@@ -79,7 +80,8 @@ const wineSchema = z.object({
   profile: z.string().nullable().describe('Style en quelques mots, ex. « rouge souple et fruité », « blanc sec minéral »'),
   pairings: z.array(z.object({ name: z.string(), why: z.string() })).describe('3 plats qui iraient bien'),
   notes: z.string().nullable().describe('Une ou deux phrases pour présenter le vin (domaine, terroir) ; null si rien d\'utile'),
-  estimated: z.array(z.string()).describe('Noms des champs NON lus sur l\'étiquette mais déduits (ex. ["grapes","drink_from","peak_from","peak_until","drink_until","serving_temp","decant_minutes","profile"])'),
+  price_eur: z.number().nullable().describe('Prix d\'une bouteille en euros : prix unitaire TTC s\'il est écrit (facture), sinon ton estimation du prix caviste en France aujourd\'hui ; null si vraiment impossible'),
+  estimated: z.array(z.string()).describe('Noms des champs NON lus sur l\'étiquette mais déduits (ex. ["grapes","drink_from","peak_from","peak_until","drink_until","serving_temp","decant_minutes","profile","price_eur"])'),
 })
 
 type Img = { media_type?: string; data?: string }
@@ -96,7 +98,8 @@ function imageBlocks(body: { image?: Img; images?: Img[] }, maxN: number): Anthr
 }
 
 const READ_RULES = (year: number) => `- Recopie fidèlement ce qui est écrit (domaine, cuvée, appellation, millésime, degré, contenance). Ce qui est illisible reste null plutôt qu'inventé.
-- Complète avec tes connaissances ce qui n'est pas écrit : région, cépages typiques, fenêtre de garde (années, en tenant compte du millésime et du style ; nous sommes en ${year}), température de service, aération, style, 3 accords. Liste ces champs dans « estimated ».`
+- Complète avec tes connaissances ce qui n'est pas écrit : région, cépages typiques, fenêtre de garde (années, en tenant compte du millésime et du style ; nous sommes en ${year}), température de service, aération, style, 3 accords. Liste ces champs dans « estimated ».
+- Prix (price_eur) : le prix unitaire payé s'il est écrit (facture) ; sinon estime le prix d'une bouteille chez un caviste en France aujourd'hui, selon le domaine, l'appellation, la cuvée et le millésime, et ajoute « price_eur » à « estimated ».`
 
 async function scan(body: { image?: Img; images?: Img[] }) {
   const blocks = imageBlocks(body, 2)
@@ -134,6 +137,41 @@ ${READ_RULES(year)}`, [
   const items = out.items.filter((i) => i.appellation || i.producer || i.cuvee).map((i) => ({ ...i, quantity: Math.max(1, Math.min(48, i.quantity || 1)) }))
   if (!items.length) throw new UserError(invoice ? 'Je ne trouve pas de vin sur cette facture.' : 'Je ne lis aucune étiquette sur cette photo.')
   return { items }
+}
+
+// ------------------------------------------------------------------ prix des vins déjà en cave
+
+const pricesSchema = z.object({
+  prices: z.array(z.object({
+    id: z.string().describe('Identifiant du vin, recopié tel quel'),
+    price_eur: z.number().nullable().describe('Prix estimé d\'une bouteille en euros ; null si impossible'),
+  })),
+})
+
+/** Estime le prix des vins qui n'en ont pas encore (fiches créées avant l'ajout des prix, ou par une autre voie). */
+async function estimatePrices(db: SupabaseClient) {
+  const { data, error } = await db.from('cellar_wines')
+    .select('id, producer, cuvee, appellation, region, country, color, vintage, volume_cl, estimated')
+    .is('price_eur', null).limit(60)
+  if (error) throw error
+  const wines = data as { id: string; producer: string | null; cuvee: string | null; appellation: string | null; region: string | null
+    country: string; color: string; vintage: number | null; volume_cl: number; estimated: string[] }[]
+  if (!wines.length) return { updated: 0 }
+  const lines = wines.map((w) => `${w.id} | ${[w.producer, w.appellation, w.cuvee].filter(Boolean).join(' · ')} | ${w.color} | ${w.vintage ?? 'non millésimé'} | ${w.region ?? w.country} | ${w.volume_cl} cl`)
+  const { prices } = await ask(pricesSchema, `${SOMMELIER}
+Pour chaque vin, estime le prix d'une bouteille (de la contenance indiquée) chez un caviste en France aujourd'hui, en euros, selon le domaine, l'appellation, la cuvée et le millésime. Réponds pour chaque identifiant.`, [
+    { type: 'text', text: `Vins (identifiant | vin | couleur | millésime | région | contenance) :\n${lines.join('\n')}` },
+  ])
+  const byId = new Map(wines.map((w) => [w.id, w]))
+  let updated = 0
+  for (const p of prices) {
+    const w = byId.get(p.id)
+    if (!w || p.price_eur == null || !(p.price_eur >= 0)) continue
+    const { error: e } = await db.from('cellar_wines')
+      .update({ price_eur: Math.round(p.price_eur * 100) / 100, estimated: [...new Set([...w.estimated, 'price_eur'])] }).eq('id', w.id)
+    if (!e) updated++
+  }
+  return { updated }
 }
 
 // ------------------------------------------------------------------ inventaire
@@ -403,6 +441,7 @@ Deno.serve(async (req) => {
       case 'week': return json(await weekPlan(db))
       case 'to_shopping': return json(await toShopping(db, user.id, body as never))
       case 'catalog': return json(await catalog(db, body as never))
+      case 'prices': return json(await estimatePrices(db))
       default: return json({ error: 'Action inconnue' }, 400)
     }
   } catch (e) {
