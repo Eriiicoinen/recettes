@@ -9,6 +9,7 @@
 // POST { action: 'to_shopping', items }                            → { added } (vers la liste de courses de Recettes)
 // POST { action: 'catalog', images?, text? }                       → { summary, picks } (foire aux vins)
 // POST { action: 'prices' }                                        → { updated } (estime le prix des vins qui n'en ont pas)
+// POST { action: 'price_web', wine_id }                            → { price_eur, source, note } (prix cherché sur internet)
 import Anthropic from 'npm:@anthropic-ai/sdk@1.10.0'
 import { zodOutputFormat } from 'npm:@anthropic-ai/sdk@1.10.0/helpers/zod'
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2.119.2'
@@ -20,6 +21,8 @@ import { periodOf, type StoredPeriod } from '../_shared/period.ts'
 // - CELLAR_SCAN_MODEL : lecture d'étiquette + fenêtre de garde. Haiku 5.5 aussi (claude-sonnet-5-5 si la lecture manque de précision).
 const MODEL = Deno.env.get('CELLAR_MODEL') || 'claude-haiku-5-5'
 const SCAN_MODEL = Deno.env.get('CELLAR_SCAN_MODEL') || 'claude-haiku-5-5'
+// - CELLAR_WEB_MODEL : recherche du prix sur internet (web_search_20260209 est documenté pour Sonnet 5.5, pas pour Haiku 5.5).
+const WEB_MODEL = Deno.env.get('CELLAR_WEB_MODEL') || 'claude-sonnet-5-5'
 
 const COLORS = ['rouge', 'blanc', 'rosé', 'bulles', 'doux', 'autre'] as const
 // Régions françaises (mêmes noms que l'app, pour la carte « Tour de France »)
@@ -172,6 +175,56 @@ Pour chaque vin, estime le prix d'une bouteille (de la contenance indiquée) che
     if (!e) updated++
   }
   return { updated }
+}
+
+// ------------------------------------------------------------------ prix trouvé sur internet
+
+const webPriceSchema = z.object({
+  price_eur: z.number().nullable().describe('Prix d\'une bouteille en euros retenu ; null si aucun prix fiable n\'a été trouvé'),
+  source: z.string().nullable().describe('Adresse (URL) de la page d\'où vient ce prix'),
+  note: z.string().nullable().describe('Une phrase courte : où et à quel prix, ex. « 17,90 € chez Lavinia, 16,50 € chez Nicolas »'),
+})
+
+/** Cherche le prix actuel d'un vin chez des cavistes en ligne (web search), puis en extrait un prix et sa source. */
+async function webPrice(db: SupabaseClient, body: { wine_id?: string }) {
+  if (!body.wine_id) throw new UserError('Vin manquant.')
+  const { data: w, error } = await db.from('cellar_wines')
+    .select('id, producer, cuvee, appellation, color, vintage, volume_cl, estimated').eq('id', body.wine_id).maybeSingle()
+  if (error) throw error
+  if (!w) throw new UserError('Vin introuvable.')
+  const name = [w.producer, w.appellation, w.cuvee].filter(Boolean).join(' · ')
+  const messages: Anthropic.MessageParam[] = [{
+    role: 'user',
+    content: `Cherche sur internet le prix actuel en France d'une bouteille de ce vin : ${name}, ${w.color}, ${w.vintage ?? 'non millésimé'}, ${w.volume_cl} cl.
+Regarde les cavistes et sites de vente en ligne français (2 ou 3 offres si possible, de préférence le même millésime). Termine par un court résumé : les prix trouvés, avec le site et l'adresse de chaque page. Si tu ne trouves pas ce vin précisément, dis-le.`,
+  }]
+  let found = ''
+  for (let i = 0; i < 4; i++) {
+    const response = await anthropic.messages.create({
+      model: WEB_MODEL,
+      max_tokens: 16000,
+      output_config: { effort: 'low' },
+      tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 3, user_location: { type: 'approximate', country: 'FR' } }],
+      messages,
+    })
+    if (response.stop_reason === 'pause_turn') {
+      messages.push({ role: 'assistant', content: response.content })
+      continue
+    }
+    if (response.stop_reason === 'refusal') throw new UserError('Claude n\'a pas pu faire cette recherche.')
+    found = response.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('\n').trim()
+    break
+  }
+  if (!found) throw new UserError('La recherche n\'a rien donné, réessaie plus tard.')
+  const r = await ask(webPriceSchema, `Tu extrais un prix d'un compte rendu de recherche. Retiens le prix d'une bouteille de ${w.volume_cl} cl du vin demandé (même millésime de préférence) : s'il y a plusieurs offres, prends un prix typique (la médiane), pas la promotion la plus basse. Si le compte rendu dit ne pas avoir trouvé ce vin, price_eur = null.`, [
+    { type: 'text', text: `Vin : ${name} ${w.vintage ?? ''}\n\nCompte rendu de recherche :\n${found}` },
+  ])
+  if (r.price_eur == null || !(r.price_eur >= 0)) return { price_eur: null, source: null, note: r.note ?? 'Je n\'ai pas trouvé ce vin en vente en ligne.' }
+  const price = Math.round(r.price_eur * 100) / 100
+  const { error: e } = await db.from('cellar_wines')
+    .update({ price_eur: price, estimated: (w.estimated as string[]).filter((k) => k !== 'price_eur') }).eq('id', w.id)
+  if (e) throw e
+  return { price_eur: price, source: r.source, note: r.note }
 }
 
 // ------------------------------------------------------------------ inventaire
@@ -442,6 +495,7 @@ Deno.serve(async (req) => {
       case 'to_shopping': return json(await toShopping(db, user.id, body as never))
       case 'catalog': return json(await catalog(db, body as never))
       case 'prices': return json(await estimatePrices(db))
+      case 'price_web': return json(await webPrice(db, body as never))
       default: return json({ error: 'Action inconnue' }, 400)
     }
   } catch (e) {
