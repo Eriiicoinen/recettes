@@ -10,6 +10,7 @@
 // POST { action: 'catalog', images?, text? }                       → { summary, picks } (foire aux vins)
 // POST { action: 'prices' }                                        → { updated } (estime le prix des vins qui n'en ont pas)
 // POST { action: 'price_web', wine_id }                            → { price_eur, source, note } (prix cherché sur internet)
+// POST { action: 'import', text, source? }                        → { items } (export CSV d'une autre app : PLOC, Vivino…)
 import Anthropic from 'npm:@anthropic-ai/sdk@1.10.0'
 import { zodOutputFormat } from 'npm:@anthropic-ai/sdk@1.10.0/helpers/zod'
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2.119.2'
@@ -139,6 +140,25 @@ ${READ_RULES(year)}`, [
   ], 'medium', SCAN_MODEL)
   const items = out.items.filter((i) => i.appellation || i.producer || i.cuvee).map((i) => ({ ...i, quantity: Math.max(1, Math.min(48, i.quantity || 1)) }))
   if (!items.length) throw new UserError(invoice ? 'Je ne trouve pas de vin sur cette facture.' : 'Je ne lis aucune étiquette sur cette photo.')
+  return { items }
+}
+
+// ------------------------------------------------------------------ import depuis une autre app (PLOC, Vivino, CellarTracker, Excel…)
+
+/** Un morceau d'export (CSV, texte, JSON) : ligne d'en-tête + quelques dizaines de lignes → une fiche par vin encore en cave. */
+async function importRows(body: { text?: string; source?: string }) {
+  const text = (body.text ?? '').slice(0, 60000)
+  if (!text.trim()) throw new UserError('Fichier vide.')
+  const year = new Date().getFullYear()
+  const out = await ask(manySchema, `${SOMMELIER}
+Tu reçois un morceau d'export d'une autre application de cave${body.source ? ` (${body.source})` : ''} : tableau CSV ou texte, avec sa ligne d'en-tête. Les colonnes peuvent être en français ou en anglais (vin, domaine/producteur, appellation, cuvée, millésime/vintage, couleur, quantité/stock/bouteilles, prix/price, apogée, emplacement, notes…).
+- Crée une fiche par vin, avec « quantity » = nombre de bouteilles encore en cave. Ignore les lignes de bouteilles bues, sorties ou à 0 en stock, et les lignes qui ne sont pas des vins. Si une même bouteille apparaît sur plusieurs lignes (une ligne par bouteille), regroupe-les en additionnant.
+- Les colonnes de l'export priment : recopie domaine, cuvée, appellation, millésime, contenance, garde/apogée, prix d'achat (price_eur, prix d'une bouteille) et notes tels quels. Ne mets pas ces champs dans « estimated ».
+- Complète avec tes connaissances ce que l'export ne donne pas : région, couleur, cépages typiques, fenêtre de garde (nous sommes en ${year}), température de service, aération, style, 3 accords. Liste ces champs dans « estimated ».
+- Sans prix dans l'export, estime le prix d'une bouteille chez un caviste en France aujourd'hui et ajoute « price_eur » à « estimated ».`, [
+    { type: 'text', text: `Export :\n${text}` },
+  ], 'low', SCAN_MODEL)
+  const items = out.items.filter((i) => i.appellation || i.producer || i.cuvee).map((i) => ({ ...i, quantity: Math.max(1, Math.min(240, i.quantity || 1)) }))
   return { items }
 }
 
@@ -496,6 +516,7 @@ Deno.serve(async (req) => {
       case 'catalog': return json(await catalog(db, body as never))
       case 'prices': return json(await estimatePrices(db))
       case 'price_web': return json(await webPrice(db, body as never))
+      case 'import': return json(await importRows(body as never))
       default: return json({ error: 'Action inconnue' }, 400)
     }
   } catch (e) {
