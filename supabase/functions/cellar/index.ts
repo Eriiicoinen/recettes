@@ -10,20 +10,24 @@
 // POST { action: 'catalog', images?, text? }                       → { summary, picks } (foire aux vins)
 // POST { action: 'prices' }                                        → { updated } (estime le prix des vins qui n'en ont pas)
 // POST { action: 'price_web', wine_id }                            → { price_eur, source, note } (prix cherché sur internet)
+// POST { action: 'wish_price', wish_id }                          → { last_price, note, url } (prix d'une envie)
+// POST { action: 'taste', household_id }                           → { taste, taste_count } (profil de goût)
+// POST { action: 'recos', household_id, max_price?, avoid? }       → { picks } (5 vins à découvrir)
+// POST { action: 'shop_price', household_id, name, vintage?, price? } → { market, low, verdict, fit… } (en magasin)
 // POST { action: 'import', text, source? }                        → { items } (export CSV d'une autre app : PLOC, Vivino…)
 import Anthropic from 'npm:@anthropic-ai/sdk@1.10.0'
 import { zodOutputFormat } from 'npm:@anthropic-ai/sdk@1.10.0/helpers/zod'
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2.119.2'
 import { z } from 'npm:zod@4.6.7'
 import { periodOf, type StoredPeriod } from '../_shared/period.ts'
+import { PriceError, searchPrice } from '../_shared/webprice.ts'
 
 // Modèles modifiables sans redéployer (secrets Supabase) :
 // - CELLAR_MODEL : accords, cuisine, équilibre, invités. Haiku 5.5, le moins cher (~0,10 $ / 0,50 $ par million de tokens).
 // - CELLAR_SCAN_MODEL : lecture d'étiquette + fenêtre de garde. Haiku 5.5 aussi (claude-sonnet-5-5 si la lecture manque de précision).
 const MODEL = Deno.env.get('CELLAR_MODEL') || 'claude-haiku-5-5'
 const SCAN_MODEL = Deno.env.get('CELLAR_SCAN_MODEL') || 'claude-haiku-5-5'
-// - CELLAR_WEB_MODEL : recherche du prix sur internet (web_search_20260209 est documenté pour Sonnet 5.5, pas pour Haiku 5.5).
-const WEB_MODEL = Deno.env.get('CELLAR_WEB_MODEL') || 'claude-sonnet-5-5'
+// - CELLAR_WEB_MODEL : recherche du prix sur internet (voir _shared/webprice.ts).
 
 const COLORS = ['rouge', 'blanc', 'rosé', 'bulles', 'doux', 'autre'] as const
 // Régions françaises (mêmes noms que l'app, pour la carte « Tour de France »)
@@ -199,52 +203,148 @@ Pour chaque vin, estime le prix d'une bouteille (de la contenance indiquée) che
 
 // ------------------------------------------------------------------ prix trouvé sur internet
 
-const webPriceSchema = z.object({
-  price_eur: z.number().nullable().describe('Prix d\'une bouteille en euros retenu ; null si aucun prix fiable n\'a été trouvé'),
-  source: z.string().nullable().describe('Adresse (URL) de la page d\'où vient ce prix'),
-  note: z.string().nullable().describe('Une phrase courte : où et à quel prix, ex. « 17,90 € chez Lavinia, 16,50 € chez Nicolas »'),
-})
+/** Nom de recherche d'un vin de la cave. */
+const searchName = (w: { producer: string | null; appellation: string | null; cuvee: string | null; color: string }) =>
+  `${[w.producer, w.appellation, w.cuvee].filter(Boolean).join(' · ')}, ${w.color}`
 
-/** Cherche le prix actuel d'un vin chez des cavistes en ligne (web search), puis en extrait un prix et sa source. */
+/** Prix d'un vin de la cave cherché sur internet, enregistré sur sa fiche. */
 async function webPrice(db: SupabaseClient, body: { wine_id?: string }) {
   if (!body.wine_id) throw new UserError('Vin manquant.')
   const { data: w, error } = await db.from('cellar_wines')
     .select('id, producer, cuvee, appellation, color, vintage, volume_cl, estimated').eq('id', body.wine_id).maybeSingle()
   if (error) throw error
   if (!w) throw new UserError('Vin introuvable.')
-  const name = [w.producer, w.appellation, w.cuvee].filter(Boolean).join(' · ')
-  const messages: Anthropic.MessageParam[] = [{
-    role: 'user',
-    content: `Cherche sur internet le prix actuel en France d'une bouteille de ce vin : ${name}, ${w.color}, ${w.vintage ?? 'non millésimé'}, ${w.volume_cl} cl.
-Regarde les cavistes et sites de vente en ligne français (2 ou 3 offres si possible, de préférence le même millésime). Termine par un court résumé : les prix trouvés, avec le site et l'adresse de chaque page. Si tu ne trouves pas ce vin précisément, dis-le.`,
-  }]
-  let found = ''
-  for (let i = 0; i < 4; i++) {
-    const response = await anthropic.messages.create({
-      model: WEB_MODEL,
-      max_tokens: 16000,
-      output_config: { effort: 'low' },
-      tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 3, user_location: { type: 'approximate', country: 'FR' } }],
-      messages,
-    })
-    if (response.stop_reason === 'pause_turn') {
-      messages.push({ role: 'assistant', content: response.content })
-      continue
-    }
-    if (response.stop_reason === 'refusal') throw new UserError('Claude n\'a pas pu faire cette recherche.')
-    found = response.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('\n').trim()
-    break
-  }
-  if (!found) throw new UserError('La recherche n\'a rien donné, réessaie plus tard.')
-  const r = await ask(webPriceSchema, `Tu extrais un prix d'un compte rendu de recherche. Retiens le prix d'une bouteille de ${w.volume_cl} cl du vin demandé (même millésime de préférence) : s'il y a plusieurs offres, prends un prix typique (la médiane), pas la promotion la plus basse. Si le compte rendu dit ne pas avoir trouvé ce vin, price_eur = null.`, [
-    { type: 'text', text: `Vin : ${name} ${w.vintage ?? ''}\n\nCompte rendu de recherche :\n${found}` },
-  ])
-  if (r.price_eur == null || !(r.price_eur >= 0)) return { price_eur: null, source: null, note: r.note ?? 'Je n\'ai pas trouvé ce vin en vente en ligne.' }
-  const price = Math.round(r.price_eur * 100) / 100
+  const r = await searchPrice(anthropic, searchName(w), w.vintage, w.volume_cl)
+  if (r.price_eur == null) return { price_eur: null, source: null, note: r.note ?? 'Je n\'ai pas trouvé ce vin en vente en ligne.' }
   const { error: e } = await db.from('cellar_wines')
-    .update({ price_eur: price, estimated: (w.estimated as string[]).filter((k) => k !== 'price_eur') }).eq('id', w.id)
+    .update({ price_eur: r.price_eur, estimated: (w.estimated as string[]).filter((k) => k !== 'price_eur') }).eq('id', w.id)
   if (e) throw e
-  return { price_eur: price, source: r.source, note: r.note }
+  return { price_eur: r.price_eur, source: r.source, note: r.note }
+}
+
+/** Prix d'un vin de la liste d'envies (vérification à la demande ; les alertes hebdomadaires passent par cellar-reminders). */
+async function wishPrice(db: SupabaseClient, body: { wish_id?: string }) {
+  if (!body.wish_id) throw new UserError('Envie manquante.')
+  const { data: w, error } = await db.from('cellar_wishlist')
+    .select('id, name, why, source, cellar_wines(producer, appellation, cuvee, color, vintage, volume_cl)').eq('id', body.wish_id).maybeSingle()
+  if (error) throw error
+  if (!w) throw new UserError('Envie introuvable.')
+  const wine = w.cellar_wines as unknown as { producer: string | null; appellation: string | null; cuvee: string | null; color: string; vintage: number | null; volume_cl: number } | null
+  const r = wine
+    ? await searchPrice(anthropic, searchName(wine), wine.vintage, wine.volume_cl)
+    : await searchPrice(anthropic, `${w.name}${w.source === 'racheter' && w.why ? ` (${w.why})` : ''}`, null)
+  const price = r.low_eur ?? r.price_eur
+  const { error: e } = await db.from('cellar_wishlist').update({
+    last_price: price, last_price_at: new Date().toISOString(), last_price_note: r.note, last_price_url: r.source,
+  }).eq('id', w.id)
+  if (e) throw e
+  return { last_price: price, note: r.note ?? (price == null ? 'Je n\'ai pas trouvé ce vin en vente en ligne.' : null), url: r.source }
+}
+
+// ------------------------------------------------------------------ profil de goût, recommandations, en magasin
+
+const tasteSchema = z.object({
+  portrait: z.string().describe('Portrait de ses goûts en 3 ou 4 phrases, en le tutoyant, concret (styles, régions, cépages, ce qui le fait vibrer)'),
+  likes: z.array(z.string()).describe('3 à 5 styles qu\'il aime, très courts (ex. « Blancs tendus et minéraux », « Syrah du Rhône nord »)'),
+  dislikes: z.array(z.string()).describe('0 à 3 styles qu\'il aime moins, très courts'),
+  radar: z.object({
+    fruit: z.number().describe('0 à 5'), mineralite: z.number().describe('0 à 5'), boise: z.number().describe('0 à 5'),
+    puissance: z.number().describe('0 à 5'), acidite: z.number().describe('0 à 5'), evolution: z.number().describe('goût pour les vins évolués / tertiaires, 0 à 5'),
+  }).describe('Intensité de ses préférences, déduite des vins aimés (et pas de ce qu\'il a simplement en cave)'),
+  aromas: z.array(z.string()).describe('Jusqu\'à 6 arômes qu\'il apprécie, en minuscules'),
+})
+type Taste = z.infer<typeof tasteSchema>
+
+/** Dégustations (cave + goûté ailleurs), une ligne par dégustation, pour le profil. */
+async function tastings(db: SupabaseClient) {
+  const [{ data: moves }, { data: elsewhere }] = await Promise.all([
+    db.from('cellar_movements').select('at, rating, score, favorite, rebuy, comment, aromas, structure, dish, cellar_wines(producer, appellation, cuvee, color, vintage, region, grapes, profile)')
+      .eq('kind', 'out').eq('reason', 'bue').order('at', { ascending: false }).limit(150),
+    db.from('cellar_wishlist').select('name, color, rating, comment, created_at').eq('source', 'ailleurs').not('rating', 'is', null).limit(60),
+  ])
+  const lines: string[] = []
+  for (const m of moves ?? []) {
+    if (!m.rating && !m.score && !m.favorite && !m.rebuy && !m.comment && !(m.aromas as string[]).length) continue
+    const w = m.cellar_wines as unknown as { producer: string | null; appellation: string | null; cuvee: string | null; color: string; vintage: number | null; region: string | null; grapes: string[]; profile: string | null } | null
+    if (!w) continue
+    const s = m.structure as Record<string, number> | null
+    lines.push(`- ${w.color} | ${[w.appellation, w.cuvee, w.producer].filter(Boolean).join(' · ')} ${w.vintage ?? 'NM'} | ${w.region ?? '?'} | ${w.grapes.join(', ')} | ${w.profile ?? ''}`
+      + `${m.rating ? ` | ${m.rating}/5` : ''}${m.score ? ` | ${m.score}/100` : ''}${m.favorite ? ' | COUP DE CŒUR' : ''}${m.rebuy ? ' | à racheter' : ''}`
+      + `${(m.aromas as string[]).length ? ` | arômes : ${(m.aromas as string[]).join(', ')}` : ''}${s ? ` | bouche : ${Object.entries(s).map(([k, v]) => `${k} ${v}/5`).join(', ')}` : ''}`
+      + `${m.dish ? ` | avec ${m.dish}` : ''}${m.comment ? ` | « ${m.comment} »` : ''}`)
+  }
+  for (const x of elsewhere ?? []) lines.push(`- ${x.color ?? '?'} | ${x.name} | goûté ailleurs | ${x.rating}/5${x.comment ? ` | « ${x.comment} »` : ''}`)
+  return lines
+}
+
+async function tasteProfile(db: SupabaseClient, body: { household_id?: string }) {
+  if (!body.household_id) throw new UserError('Foyer manquant.')
+  const lines = await tastings(db)
+  if (lines.length < 3) throw new UserError('Note au moins 3 bouteilles (étoiles, coup de cœur ou fiche de dégustation) pour que je dresse ton profil.')
+  const taste = await ask(tasteSchema, `${SOMMELIER}
+À partir de ses dégustations notées, dresse son profil de goût. Les vins bien notés, coups de cœur et « à racheter » montrent ce qu'il aime ; les notes basses ce qu'il aime moins. Appuie-toi sur des faits (appellations, cépages, styles, arômes notés), sans flatterie. Avec peu de dégustations, reste prudent.`, [
+    { type: 'text', text: `Mes dégustations (${lines.length}) :\n${lines.join('\n')}` },
+  ], 'medium')
+  const { error } = await db.from('cellar_prefs').upsert({
+    household_id: body.household_id, taste, taste_at: new Date().toISOString(), taste_count: lines.length, updated_at: new Date().toISOString(),
+  })
+  if (error) throw error
+  return { taste, taste_count: lines.length }
+}
+
+const recoSchema = z.object({
+  picks: z.array(z.object({
+    name: z.string().describe('Appellation et cuvée, ex. « Saint-Joseph Offerus »'),
+    producer: z.string().nullable(),
+    color: z.enum(COLORS),
+    region: z.string().nullable(),
+    price_eur: z.number().describe('Prix indicatif d\'une bouteille chez un caviste en France'),
+    why: z.string().describe('Pourquoi ça devrait lui plaire, en une phrase qui cite ses goûts'),
+  })).describe('Exactement 5 vins'),
+})
+
+async function recommend(db: SupabaseClient, body: { household_id?: string; max_price?: number | null; avoid?: string[] }) {
+  if (!body.household_id) throw new UserError('Foyer manquant.')
+  const { data: prefs } = await db.from('cellar_prefs').select('taste').eq('household_id', body.household_id).maybeSingle()
+  const taste = prefs?.taste as Taste | null
+  if (!taste) throw new UserError('Calcule d\'abord ton profil de goût.')
+  const [inv, { data: wishes }] = await Promise.all([inventory(db, true), db.from('cellar_wishlist').select('name').eq('done', false).limit(80)])
+  const maxPrice = body.max_price && body.max_price > 0 ? Math.round(body.max_price) : null
+  const out = await ask(recoSchema, `${SOMMELIER}
+Propose 5 vins à découvrir qui devraient lui plaire d'après son profil de goût : des vins qu'il n'a pas déjà en cave ni dans sa liste d'envies, faciles à trouver chez un caviste en France, variés (pas 5 fois la même appellation), avec au moins une découverte hors de ses habitudes mais cohérente avec ses goûts.${maxPrice ? ` Prix d'une bouteille : ${maxPrice} € au plus.` : ''}`, [
+    { type: 'text', text: `Mon profil :\n${JSON.stringify(taste)}\n\nMa cave :\n${inv.text}\n\nMa liste d'envies : ${(wishes ?? []).map((w) => w.name).join(' ; ') || '(vide)'}\n\nDéjà proposés, à éviter : ${(body.avoid ?? []).slice(0, 30).join(' ; ') || '(rien)'}` },
+  ], 'medium')
+  const picks = out.picks.slice(0, 5)
+  const { error } = await db.from('cellar_prefs').upsert({ household_id: body.household_id, recos: picks, recos_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+  if (error) throw error
+  return { picks }
+}
+
+const fitSchema = z.object({
+  match: z.enum(['oui', 'peut-être', 'non']).describe('Ce vin devrait-il lui plaire ?'),
+  why: z.string().describe('Une phrase courte qui cite son profil'),
+})
+
+/** En magasin : prix affiché comparé aux prix en ligne, et « pour toi » d'après le profil de goût. */
+async function shopPrice(db: SupabaseClient, body: { household_id?: string; name?: string; vintage?: number | null; volume_cl?: number; price?: number | null; description?: string }) {
+  if (!body.name) throw new UserError('Vin manquant.')
+  const { data: prefs } = body.household_id
+    ? await db.from('cellar_prefs').select('taste').eq('household_id', body.household_id).maybeSingle()
+    : { data: null }
+  const taste = prefs?.taste as Taste | null
+  const [web, fit] = await Promise.all([
+    searchPrice(anthropic, body.name, body.vintage ?? null, body.volume_cl ?? 75).catch((e) => (e instanceof PriceError ? null : Promise.reject(e))),
+    taste
+      ? ask(fitSchema, `${SOMMELIER}\nDis-lui si ce vin devrait lui plaire, d'après son profil de goût.`, [
+        { type: 'text', text: `Mon profil :\n${JSON.stringify(taste)}\n\nLe vin : ${body.name} ${body.vintage ?? ''}\n${body.description ?? ''}` },
+      ])
+      : Promise.resolve(null),
+  ])
+  const market = web?.price_eur ?? null
+  const price = body.price && body.price > 0 ? body.price : null
+  const ratio = price && market ? price / market : null
+  const verdict = ratio == null ? null : ratio <= 0.9 ? 'bon' : ratio <= 1.1 ? 'correct' : 'cher'
+  return { market, low: web?.low_eur ?? null, note: web?.note ?? null, source: web?.source ?? null, verdict, ratio, fit }
 }
 
 // ------------------------------------------------------------------ inventaire
@@ -517,10 +617,14 @@ Deno.serve(async (req) => {
       case 'prices': return json(await estimatePrices(db))
       case 'price_web': return json(await webPrice(db, body as never))
       case 'import': return json(await importRows(body as never))
+      case 'wish_price': return json(await wishPrice(db, body as never))
+      case 'taste': return json(await tasteProfile(db, body as never))
+      case 'recos': return json(await recommend(db, body as never))
+      case 'shop_price': return json(await shopPrice(db, body as never))
       default: return json({ error: 'Action inconnue' }, 400)
     }
   } catch (e) {
-    if (e instanceof UserError) return json({ error: e.message }, 422)
+    if (e instanceof UserError || e instanceof PriceError) return json({ error: e.message }, 422)
     console.error(e)
     return json({ error: 'Le sommelier est indisponible, réessaie dans un instant.' }, 502)
   }
