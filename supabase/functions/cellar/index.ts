@@ -45,6 +45,11 @@ const json = (body: unknown, status = 200) =>
 
 class UserError extends Error {}
 
+// Quota (secrets CELLAR_DAILY_LIMIT / CELLAR_DAILY_WEB_LIMIT) : absent en production, actif sur la version de test.
+const DAILY_LIMIT = Number(Deno.env.get('CELLAR_DAILY_LIMIT') || 0)
+const DAILY_WEB_LIMIT = Number(Deno.env.get('CELLAR_DAILY_WEB_LIMIT') || 0)
+const WEB_ACTIONS = new Set(['price_web', 'wish_price', 'shop_price'])
+
 const anthropic = new Anthropic({ apiKey: Deno.env.get('ANTHROPIC_API_KEY') })
 
 const SOMMELIER = `Tu es le caviste et sommelier personnel d'un amateur de vin français qui a une petite cave (moins de 50 bouteilles).
@@ -603,6 +608,18 @@ Deno.serve(async (req) => {
 
   let body: Record<string, unknown>
   try { body = await req.json() } catch { return json({ error: 'Requête invalide' }, 400) }
+  // Quota quotidien : seulement sur les projets qui le demandent (version de test, clé API payée par quelqu'un d'autre)
+  if (DAILY_LIMIT) {
+    const web = WEB_ACTIONS.has(String(body.action))
+    const { data: used, error: ue } = await db.rpc('cellar_use', { p_web: web })
+    const row = (Array.isArray(used) ? used[0] : used) as { calls: number; web: number } | null
+    if (ue) console.error('quota', ue)
+    else if (row && (row.calls > DAILY_LIMIT || (web && DAILY_WEB_LIMIT && row.web > DAILY_WEB_LIMIT))) {
+      return json({ error: web
+        ? `Limite du jour atteinte : ${DAILY_WEB_LIMIT} recherches de prix par jour dans cette version de test. Réessaie demain.`
+        : `Limite du jour atteinte : ${DAILY_LIMIT} demandes au sommelier par jour dans cette version de test. Réessaie demain.` }, 429)
+    }
+  }
   try {
     switch (body.action) {
       case 'scan': return json(await scan(body as never))
