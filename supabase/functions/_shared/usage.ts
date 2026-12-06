@@ -9,12 +9,22 @@ const store = new AsyncLocalStorage<Ctx>()
 
 // Prix publics en $ par million de tokens (déc. 2026). Recherche web : 10 $ / 1 000.
 // Haiku 5.5 a deux grilles : au-delà de 100 000 tokens d'entrée, 0,50 / 2,50.
-const PRICES: Record<string, { in: number; out: number; read: number; write: number; long?: { in: number; out: number } }> = {
+// Si Anthropic change ses tarifs : secret CLAUDE_PRICES (JSON, mêmes clés), ex.
+// {"claude-sonnet-5-5":{"in":2,"out":10,"read":0.1,"write":2.5},"web_search":0.01} — fusionné avec ce tableau, sans redéployer.
+type Price = { in: number; out: number; read: number; write: number; long?: { in: number; out: number } }
+const PRICES: Record<string, Price> = {
   'claude-haiku-5-5': { in: 0.10, out: 0.50, read: 0.01, write: 0.125, long: { in: 0.50, out: 2.50 } },
   'claude-sonnet-5-5': { in: 2, out: 10, read: 0.10, write: 2.50 },
   'claude-opus-5-5': { in: 4, out: 20, read: 0.20, write: 5 },
 }
-const SEARCH = 0.01
+let SEARCH = 0.01
+try {
+  const o = JSON.parse(Deno.env.get('CLAUDE_PRICES') || '{}') as Record<string, Partial<Price> | number>
+  for (const [k, v] of Object.entries(o)) {
+    if (k === 'web_search' && typeof v === 'number') SEARCH = v
+    else if (typeof v === 'object' && v && typeof v.in === 'number' && typeof v.out === 'number') PRICES[k] = { ...v, in: v.in, out: v.out, read: v.read ?? v.in * 0.1, write: v.write ?? v.in * 1.25 }
+  }
+} catch { console.error('CLAUDE_PRICES illisible : tarifs par défaut') }
 
 export function costOf(c: Call): number {
   const key = Object.keys(PRICES).find((k) => c.model.startsWith(k))
