@@ -2,7 +2,8 @@
 import { useEffect, useState } from 'react'
 import { supabase } from './supabase'
 
-export const CAVE_URL = 'https://eriiicoinen.github.io/cave/#'
+// Adresse de Ma Cave pour cette instance (VITE_CAVE_URL, ex. la version d'Alexandre) ; par défaut, celle d'Eric
+export const CAVE_URL = ((import.meta.env?.VITE_CAVE_URL as string | undefined) || 'https://eriiicoinen.github.io/cave/') + '#'
 
 export type CellarWine = { id: string; producer: string | null; cuvee: string | null; appellation: string | null; vintage: number | null; color: string; count: number }
 

@@ -34,6 +34,7 @@ jobs:
           VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY }}
           VITE_VAPID_PUBLIC_KEY: ${{ vars.VAPID_PUBLIC_KEY }}
+          VITE_CAVE_URL: ${{ vars.CAVE_URL }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: app/dist
