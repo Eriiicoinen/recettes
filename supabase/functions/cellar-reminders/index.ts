@@ -1,12 +1,9 @@
 // Ma Cave : notifications.
 // - Appel planifié (en-tête x-reminder-key), { slot: 'matin' } : « Alors, ce vin d'hier soir ? » + le 1er du mois, les vins à boire vite.
 // - Appel planifié, { slot: 'soir' } : rappel de service pour la bouteille prévue ce soir (au frais, à ouvrir à l'avance).
-// - Appel planifié, { slot: 'prix' } (le lundi) : prix des envies qui ont un prix cible ; notification s'il passe dessous.
 // - Appel d'un utilisateur connecté, { test: true } : notification de test sur ses téléphones (app Ma Cave).
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2'
-import Anthropic from 'npm:@anthropic-ai/sdk@1.10.0'
 import webpush from 'npm:web-push@3.6.7'
-import { searchPrice } from '../_shared/webprice.ts'
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
@@ -47,10 +44,7 @@ Deno.serve(async (req) => {
     const { data, error } = await admin.from('push_subscriptions').select('endpoint, p256dh, auth, household_id').eq('app', 'cave')
     if (error) return json({ error: error.message }, 500)
     subs = data as Sub[]
-    if (body.slot === 'prix') {
-      const anthropic = new Anthropic({ apiKey: Deno.env.get('ANTHROPIC_API_KEY') })
-      payloadsFor = (h) => priceAlerts(admin, anthropic, h)
-    } else if (body.slot === 'matin') {
+    if (body.slot === 'matin') {
       payloadsFor = async (h) => {
         const out: Payload[] = []
         // Bouteilles bues depuis l'envoi d'hier matin
@@ -127,42 +121,3 @@ Deno.serve(async (req) => {
   }
   return json({ sent, removed })
 })
-
-type WishRow = {
-  id: string; name: string; why: string | null; source: string; target_price: number; alert_sent_at: string | null; alert_sent_price: number | null
-  cellar_wines: { producer: string | null; appellation: string | null; cuvee: string | null; color: string; vintage: number | null; volume_cl: number } | null
-}
-/** Au plus 10 alertes par foyer (les plus anciennes), cherchées en parallèle. */
-const MAX_ALERTS = 10
-
-async function priceAlerts(admin: ReturnType<typeof createClient>, anthropic: Anthropic, h: string): Promise<Payload[]> {
-  const { data } = await admin.from('cellar_wishlist')
-    .select('id, name, why, source, target_price, alert_sent_at, alert_sent_price, cellar_wines(producer, appellation, cuvee, color, vintage, volume_cl)')
-    .eq('household_id', h).eq('done', false).not('target_price', 'is', null).order('created_at').limit(MAX_ALERTS)
-  const wishes = (data ?? []) as unknown as WishRow[]
-  const results = await Promise.all(wishes.map(async (w) => {
-    try {
-      const wine = w.cellar_wines
-      const r = wine
-        ? await searchPrice(anthropic, `${[wine.producer, wine.appellation, wine.cuvee].filter(Boolean).join(' · ')}, ${wine.color}`, wine.vintage, wine.volume_cl)
-        : await searchPrice(anthropic, `${w.name}${w.source === 'racheter' && w.why ? ` (${w.why})` : ''}`, null)
-      const price = r.low_eur ?? r.price_eur
-      const now = new Date().toISOString()
-      await admin.from('cellar_wishlist').update({ last_price: price, last_price_at: now, last_price_note: r.note, last_price_url: r.source }).eq('id', w.id)
-      if (price == null || price > Number(w.target_price)) return null
-      // Pas deux fois la même alerte : seulement si le prix a encore baissé, ou après 30 jours
-      const recent = w.alert_sent_at && Date.now() - Date.parse(w.alert_sent_at) < 30 * 86400000
-      if (recent && w.alert_sent_price != null && price >= Number(w.alert_sent_price)) return null
-      await admin.from('cellar_wishlist').update({ alert_sent_at: now, alert_sent_price: price }).eq('id', w.id)
-      return { w, price, note: r.note }
-    } catch (e) {
-      console.error('alerte prix', w.id, e)
-      return null
-    }
-  }))
-  return results.filter((x) => x != null).map(({ w, price, note }) => ({
-    title: `🔔 ${w.name} à ${price.toLocaleString('fr-FR')} €`,
-    body: `Sous ton prix cible de ${Number(w.target_price).toLocaleString('fr-FR')} €.${note ? ` ${note}` : ''}`,
-    url: '#/achats',
-  }))
-}

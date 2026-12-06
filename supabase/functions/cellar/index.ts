@@ -9,18 +9,14 @@
 // POST { action: 'to_shopping', items }                            → { added } (vers la liste de courses de Recettes)
 // POST { action: 'catalog', images?, text? }                       → { summary, picks } (foire aux vins)
 // POST { action: 'prices' }                                        → { updated } (estime le prix des vins qui n'en ont pas)
-// POST { action: 'price_web', wine_id }                            → { price_eur, source, note } (prix cherché sur internet)
-// POST { action: 'wish_price', wish_id }                          → { last_price, note, url } (prix d'une envie)
 // POST { action: 'taste', household_id }                           → { taste, taste_count } (profil de goût)
 // POST { action: 'recos', household_id, max_price?, avoid? }       → { picks } (5 vins à découvrir)
-// POST { action: 'shop_price', household_id, name, vintage?, price? } → { market, low, verdict, fit… } (en magasin)
 // POST { action: 'import', text, source? }                        → { items } (export CSV d'une autre app : PLOC, Vivino…)
 import Anthropic from 'npm:@anthropic-ai/sdk@1.10.0'
 import { zodOutputFormat } from 'npm:@anthropic-ai/sdk@1.10.0/helpers/zod'
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2.119.2'
 import { z } from 'npm:zod@4.6.7'
 import { periodOf, type StoredPeriod } from '../_shared/period.ts'
-import { PriceError, searchPrice } from '../_shared/webprice.ts'
 import { trackingFetch, withUsage } from '../_shared/usage.ts'
 
 // Modèles modifiables sans redéployer (secrets Supabase) :
@@ -28,7 +24,6 @@ import { trackingFetch, withUsage } from '../_shared/usage.ts'
 // - CELLAR_SCAN_MODEL : lecture d'étiquette + fenêtre de garde. Haiku 5.5 aussi (claude-sonnet-5-5 si la lecture manque de précision).
 const MODEL = Deno.env.get('CELLAR_MODEL') || 'claude-haiku-5-5'
 const SCAN_MODEL = Deno.env.get('CELLAR_SCAN_MODEL') || 'claude-haiku-5-5'
-// - CELLAR_WEB_MODEL : recherche du prix sur internet (voir _shared/webprice.ts).
 
 const COLORS = ['rouge', 'blanc', 'rosé', 'bulles', 'doux', 'autre'] as const
 // Régions françaises (mêmes noms que l'app, pour la carte « Tour de France »)
@@ -46,10 +41,11 @@ const json = (body: unknown, status = 200) =>
 
 class UserError extends Error {}
 
-// Quota (secrets CELLAR_DAILY_LIMIT / CELLAR_DAILY_WEB_LIMIT) : absent en production, actif sur la version de test.
+// Quota en nombre d'appels (secret CELLAR_DAILY_LIMIT) : optionnel, absent par défaut.
 const DAILY_LIMIT = Number(Deno.env.get('CELLAR_DAILY_LIMIT') || 0)
-const DAILY_WEB_LIMIT = Number(Deno.env.get('CELLAR_DAILY_WEB_LIMIT') || 0)
-const WEB_ACTIONS = new Set(['price_web', 'wish_price', 'shop_price'])
+// Plafond de dépense par compte sur 24 heures glissantes, en $ (secret CELLAR_DAILY_BUDGET_USD, 0 = sans plafond).
+// Lu dans cellar_ai_usage : protège la clé API d'un bug qui boucle ou d'un compte piraté.
+const DAILY_BUDGET = Number(Deno.env.get('CELLAR_DAILY_BUDGET_USD') ?? 1)
 
 const anthropic = new Anthropic({ apiKey: Deno.env.get('ANTHROPIC_API_KEY'), fetch: trackingFetch })
 
@@ -207,47 +203,7 @@ Pour chaque vin, estime le prix d'une bouteille (de la contenance indiquée) che
   return { updated }
 }
 
-// ------------------------------------------------------------------ prix trouvé sur internet
-
-/** Nom de recherche d'un vin de la cave. */
-const searchName = (w: { producer: string | null; appellation: string | null; cuvee: string | null; color: string }) =>
-  `${[w.producer, w.appellation, w.cuvee].filter(Boolean).join(' · ')}, ${w.color}`
-
-/** Prix d'un vin de la cave cherché sur internet, enregistré sur sa fiche. */
-async function webPrice(db: SupabaseClient, body: { wine_id?: string }) {
-  if (!body.wine_id) throw new UserError('Vin manquant.')
-  const { data: w, error } = await db.from('cellar_wines')
-    .select('id, producer, cuvee, appellation, color, vintage, volume_cl, estimated').eq('id', body.wine_id).maybeSingle()
-  if (error) throw error
-  if (!w) throw new UserError('Vin introuvable.')
-  const r = await searchPrice(anthropic, searchName(w), w.vintage, w.volume_cl)
-  if (r.price_eur == null) return { price_eur: null, source: null, note: r.note ?? 'Je n\'ai pas trouvé ce vin en vente en ligne.' }
-  const { error: e } = await db.from('cellar_wines')
-    .update({ price_eur: r.price_eur, estimated: (w.estimated as string[]).filter((k) => k !== 'price_eur') }).eq('id', w.id)
-  if (e) throw e
-  return { price_eur: r.price_eur, source: r.source, note: r.note }
-}
-
-/** Prix d'un vin de la liste d'envies (vérification à la demande ; les alertes hebdomadaires passent par cellar-reminders). */
-async function wishPrice(db: SupabaseClient, body: { wish_id?: string }) {
-  if (!body.wish_id) throw new UserError('Envie manquante.')
-  const { data: w, error } = await db.from('cellar_wishlist')
-    .select('id, name, why, source, cellar_wines(producer, appellation, cuvee, color, vintage, volume_cl)').eq('id', body.wish_id).maybeSingle()
-  if (error) throw error
-  if (!w) throw new UserError('Envie introuvable.')
-  const wine = w.cellar_wines as unknown as { producer: string | null; appellation: string | null; cuvee: string | null; color: string; vintage: number | null; volume_cl: number } | null
-  const r = wine
-    ? await searchPrice(anthropic, searchName(wine), wine.vintage, wine.volume_cl)
-    : await searchPrice(anthropic, `${w.name}${w.source === 'racheter' && w.why ? ` (${w.why})` : ''}`, null)
-  const price = r.low_eur ?? r.price_eur
-  const { error: e } = await db.from('cellar_wishlist').update({
-    last_price: price, last_price_at: new Date().toISOString(), last_price_note: r.note, last_price_url: r.source,
-  }).eq('id', w.id)
-  if (e) throw e
-  return { last_price: price, note: r.note ?? (price == null ? 'Je n\'ai pas trouvé ce vin en vente en ligne.' : null), url: r.source }
-}
-
-// ------------------------------------------------------------------ profil de goût, recommandations, en magasin
+// ------------------------------------------------------------------ profil de goût, recommandations
 
 const tasteSchema = z.object({
   portrait: z.string().describe('Portrait de ses goûts en 3 ou 4 phrases, en le tutoyant, concret (styles, régions, cépages, ce qui le fait vibrer)'),
@@ -324,33 +280,6 @@ Propose 5 vins à découvrir qui devraient lui plaire d'après son profil de go�
   const { error } = await db.from('cellar_prefs').upsert({ household_id: body.household_id, recos: picks, recos_at: new Date().toISOString(), updated_at: new Date().toISOString() })
   if (error) throw error
   return { picks }
-}
-
-const fitSchema = z.object({
-  match: z.enum(['oui', 'peut-être', 'non']).describe('Ce vin devrait-il lui plaire ?'),
-  why: z.string().describe('Une phrase courte qui cite son profil'),
-})
-
-/** En magasin : prix affiché comparé aux prix en ligne, et « pour toi » d'après le profil de goût. */
-async function shopPrice(db: SupabaseClient, body: { household_id?: string; name?: string; vintage?: number | null; volume_cl?: number; price?: number | null; description?: string }) {
-  if (!body.name) throw new UserError('Vin manquant.')
-  const { data: prefs } = body.household_id
-    ? await db.from('cellar_prefs').select('taste').eq('household_id', body.household_id).maybeSingle()
-    : { data: null }
-  const taste = prefs?.taste as Taste | null
-  const [web, fit] = await Promise.all([
-    searchPrice(anthropic, body.name, body.vintage ?? null, body.volume_cl ?? 75).catch((e) => (e instanceof PriceError ? null : Promise.reject(e))),
-    taste
-      ? ask(fitSchema, `${SOMMELIER}\nDis-lui si ce vin devrait lui plaire, d'après son profil de goût.`, [
-        { type: 'text', text: `Mon profil :\n${JSON.stringify(taste)}\n\nLe vin : ${body.name} ${body.vintage ?? ''}\n${body.description ?? ''}` },
-      ])
-      : Promise.resolve(null),
-  ])
-  const market = web?.price_eur ?? null
-  const price = body.price && body.price > 0 ? body.price : null
-  const ratio = price && market ? price / market : null
-  const verdict = ratio == null ? null : ratio <= 0.9 ? 'bon' : ratio <= 1.1 ? 'correct' : 'cher'
-  return { market, low: web?.low_eur ?? null, note: web?.note ?? null, source: web?.source ?? null, verdict, ratio, fit }
 }
 
 // ------------------------------------------------------------------ inventaire
@@ -613,16 +542,22 @@ async function handle(req: Request, usage: { action: string; userId: string | nu
   try { body = await req.json() } catch { return json({ error: 'Requête invalide' }, 400) }
   usage.userId = user.id
   usage.action = String(body.action ?? '?')
-  // Quota quotidien : seulement sur les projets qui le demandent (version de test, clé API payée par quelqu'un d'autre)
+  // Quota quotidien en nombre d'appels : seulement sur les projets qui le demandent
   if (DAILY_LIMIT) {
-    const web = WEB_ACTIONS.has(String(body.action))
-    const { data: used, error: ue } = await db.rpc('cellar_use', { p_web: web })
-    const row = (Array.isArray(used) ? used[0] : used) as { calls: number; web: number } | null
+    const { data: used, error: ue } = await db.rpc('cellar_use', { p_web: false })
+    const row = (Array.isArray(used) ? used[0] : used) as { calls: number } | null
     if (ue) console.error('quota', ue)
-    else if (row && (row.calls > DAILY_LIMIT || (web && DAILY_WEB_LIMIT && row.web > DAILY_WEB_LIMIT))) {
-      return json({ error: web
-        ? `Limite du jour atteinte : ${DAILY_WEB_LIMIT} recherches de prix par jour dans cette version de test. Réessaie demain.`
-        : `Limite du jour atteinte : ${DAILY_LIMIT} demandes au sommelier par jour dans cette version de test. Réessaie demain.` }, 429)
+    else if (row && row.calls > DAILY_LIMIT) {
+      return json({ error: `Limite du jour atteinte : ${DAILY_LIMIT} demandes au sommelier par jour. Réessaie demain.` }, 429)
+    }
+  }
+  // Plafond de dépense (en cas d'erreur de lecture, on laisse passer plutôt que de bloquer l'app)
+  if (DAILY_BUDGET > 0) {
+    const { data: spent, error: se } = await db.from('cellar_ai_usage').select('cost_usd')
+      .eq('user_id', user.id).gte('created_at', new Date(Date.now() - 86400000).toISOString())
+    if (se) console.error('plafond', se.message)
+    else if ((spent ?? []).reduce((t, r) => t + Number(r.cost_usd), 0) >= DAILY_BUDGET) {
+      return json({ error: "Le sommelier a assez travaillé pour aujourd'hui (plafond de dépense atteint). Réessaie demain." }, 429)
     }
   }
   try {
@@ -637,16 +572,13 @@ async function handle(req: Request, usage: { action: string; userId: string | nu
       case 'to_shopping': return json(await toShopping(db, user.id, body as never))
       case 'catalog': return json(await catalog(db, body as never))
       case 'prices': return json(await estimatePrices(db))
-      case 'price_web': return json(await webPrice(db, body as never))
       case 'import': return json(await importRows(body as never))
-      case 'wish_price': return json(await wishPrice(db, body as never))
       case 'taste': return json(await tasteProfile(db, body as never))
       case 'recos': return json(await recommend(db, body as never))
-      case 'shop_price': return json(await shopPrice(db, body as never))
       default: return json({ error: 'Action inconnue' }, 400)
     }
   } catch (e) {
-    if (e instanceof UserError || e instanceof PriceError) return json({ error: e.message }, 422)
+    if (e instanceof UserError) return json({ error: e.message }, 422)
     console.error(e)
     return json({ error: 'Le sommelier est indisponible, réessaie dans un instant.' }, 502)
   }
