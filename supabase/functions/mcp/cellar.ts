@@ -3,7 +3,7 @@
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2.119.2'
 
 type Ctx = { db: SupabaseClient; householdId: string; userId: string }
-const CAVE_URL = 'https://eriiicoinen.github.io/cave/#'
+const CAVE_URL = (Deno.env.get('CAVE_URL') || 'https://eriiicoinen.github.io/cave/') + '#'
 const COLORS = ['rouge', 'blanc', 'rosé', 'bulles', 'doux', 'autre']
 const text = (t: string) => ({ content: [{ type: 'text', text: t }] })
 const norm = (s: string | null | undefined) =>

@@ -6,7 +6,8 @@ import { guessAisleName } from '../_shared/aisleRules.ts'
 import { periodOf, type StoredPeriod } from '../_shared/period.ts'
 import { callCellarTool, CELLAR_TOOLS } from './cellar.ts'
 
-const APP_URL = 'https://eriiicoinen.github.io/recettes/#'
+// Adresses des applis de cette instance (secrets APP_URL / CAVE_URL, ex. la version d'Alexandre) ; par défaut, celles d'Eric
+const APP_URL = (Deno.env.get('APP_URL') || 'https://eriiicoinen.github.io/recettes/') + '#'
 const SUPPORTED_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26']
 const CATEGORIES = ['Entrée', 'Plat', 'Accompagnement', 'Soupe', 'Salade', 'Dessert', 'Autre']
 const SEASONS = ['Printemps', 'Été', 'Automne', 'Hiver']
