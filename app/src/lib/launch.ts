@@ -56,4 +56,3 @@ export function takeAuthError() {
 }
 
 /** Lien qui ouvre l'app avec le code d'invitation déjà rempli. */
-export const inviteLink = (code: string) => `${window.location.origin}${window.location.pathname}?invite=${encodeURIComponent(code)}`

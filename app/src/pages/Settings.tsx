@@ -1,11 +1,10 @@
-import { ArrowLeft, Share2 } from 'lucide-react'
+import { ArrowLeft } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useSession } from '../lib/session'
 import { supabase, type Member } from '../lib/supabase'
 import { useRealtime } from '../lib/realtime'
 import NotificationsCard from '../components/NotificationsCard'
-import { inviteLink } from '../lib/launch'
 import { disablePush } from '../lib/push'
 import WeekStartSelect from '../components/WeekStartSelect'
 import ConnectorCard from './ConnectorCard'
@@ -23,7 +22,6 @@ export default function Settings() {
   }
   const [members, setMembers] = useState<Member[]>([])
   const [copied, setCopied] = useState(false)
-  const [invited, setInvited] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [pwMsg, setPwMsg] = useState('')
 
@@ -38,19 +36,6 @@ export default function Settings() {
   useRealtime(household && 'members', [{ table: 'household_members', filter: `household_id=eq.${household?.id}` }], loadMembers)
 
   if (!household) return null
-
-  async function shareInvite() {
-    const url = inviteLink(household!.invite_code)
-    const text = `Rejoins notre carnet de recettes « ${household!.name} » : ouvre ce lien, crée ton compte, le code ${household!.invite_code} sera déjà rempli.`
-    try {
-      if (navigator.share) await navigator.share({ title: 'Recettes & Menus', text, url })
-      else { await navigator.clipboard.writeText(`${text}\n${url}`); setInvited('Lien copié') }
-    } catch (e) {
-      if ((e as Error).name !== 'AbortError') {
-        try { await navigator.clipboard.writeText(`${text}\n${url}`); setInvited('Lien copié') } catch { setInvited(url) }
-      }
-    }
-  }
 
   async function changePassword() {
     const { error } = await supabase.auth.updateUser({ password: newPassword })
@@ -82,8 +67,7 @@ export default function Settings() {
           </div>
           <button className="btn" onClick={copy}>{copied ? 'Copié ✓' : 'Copier'}</button>
         </div>
-        <button className="btn soft" onClick={shareInvite}><Share2 size={18} /> Inviter par un lien</button>
-        {invited && <p className="muted small" role="status" style={{ margin: 0 }}>{invited}</p>}
+        <p className="muted small" style={{ margin: 0 }}>Les comptes sont créés sur invitation : pour ajouter quelqu'un au foyer, demande-le à l'administrateur de l'application.</p>
         <div>
           <div className="muted small">Membres</div>
           <ul className="plain">
