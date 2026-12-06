@@ -21,6 +21,7 @@ import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2.1
 import { z } from 'npm:zod@4.6.7'
 import { periodOf, type StoredPeriod } from '../_shared/period.ts'
 import { PriceError, searchPrice } from '../_shared/webprice.ts'
+import { trackingFetch, withUsage } from '../_shared/usage.ts'
 
 // Modèles modifiables sans redéployer (secrets Supabase) :
 // - CELLAR_MODEL : accords, cuisine, équilibre, invités. Haiku 5.5, le moins cher (~0,10 $ / 0,50 $ par million de tokens).
@@ -50,7 +51,7 @@ const DAILY_LIMIT = Number(Deno.env.get('CELLAR_DAILY_LIMIT') || 0)
 const DAILY_WEB_LIMIT = Number(Deno.env.get('CELLAR_DAILY_WEB_LIMIT') || 0)
 const WEB_ACTIONS = new Set(['price_web', 'wish_price', 'shop_price'])
 
-const anthropic = new Anthropic({ apiKey: Deno.env.get('ANTHROPIC_API_KEY') })
+const anthropic = new Anthropic({ apiKey: Deno.env.get('ANTHROPIC_API_KEY'), fetch: trackingFetch })
 
 const SOMMELIER = `Tu es le caviste et sommelier personnel d'un amateur de vin français qui a une petite cave (moins de 50 bouteilles).
 Tu parles français, avec un ton chaleureux et concret, sans jargon inutile. Tes raisons tiennent en une phrase courte.`
@@ -596,7 +597,9 @@ C'est la foire aux vins. Dans le catalogue fourni, choisis les vins qui équilib
 
 // ------------------------------------------------------------------
 
-Deno.serve(async (req) => {
+Deno.serve((req) => withUsage((usage) => handle(req, usage)))
+
+async function handle(req: Request, usage: { action: string; userId: string | null }): Promise<Response> {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors })
   if (req.method !== 'POST') return json({ error: 'POST uniquement' }, 405)
   const authHeader = req.headers.get('Authorization') ?? ''
@@ -608,6 +611,8 @@ Deno.serve(async (req) => {
 
   let body: Record<string, unknown>
   try { body = await req.json() } catch { return json({ error: 'Requête invalide' }, 400) }
+  usage.userId = user.id
+  usage.action = String(body.action ?? '?')
   // Quota quotidien : seulement sur les projets qui le demandent (version de test, clé API payée par quelqu'un d'autre)
   if (DAILY_LIMIT) {
     const web = WEB_ACTIONS.has(String(body.action))
@@ -645,4 +650,4 @@ Deno.serve(async (req) => {
     console.error(e)
     return json({ error: 'Le sommelier est indisponible, réessaie dans un instant.' }, 502)
   }
-})
+}
