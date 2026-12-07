@@ -322,6 +322,11 @@ async function validatedPairings(db: SupabaseClient) {
 }
 
 const pairSchema = z.object({
+  styles: z.array(z.object({
+    color: z.enum(COLORS),
+    style: z.string().describe('Le type de vin en quelques mots, ex. « Un blanc minéral et tendu », « Un rouge souple et fruité »'),
+    examples: z.string().describe('2 ou 3 appellations ou cépages typiques, ex. « Chablis, Sancerre, Muscadet »'),
+  })).describe('1 à 3 types de vin qui vont avec ce plat, du meilleur accord au moins bon, indépendamment de la cave'),
   picks: z.array(z.object({ wine_id: z.string(), why: z.string() })).describe('0 à 3 vins DE LA CAVE, du meilleur au moins bon ; uniquement des id de la liste'),
   buy: z.object({ name: z.string(), color: z.enum(COLORS), why: z.string() }).nullable().describe('Le vin idéal à acheter si rien dans la cave ne va vraiment ; sinon null'),
   tip: z.string().nullable().describe('Conseil de service court (température, carafe) pour le premier choix'),
@@ -338,11 +343,11 @@ async function pair(db: SupabaseClient, body: { dish?: string; recipe_id?: strin
   }
   const [inv, validated] = await Promise.all([inventory(db), validatedPairings(db)])
   const out = await ask(pairSchema, `${SOMMELIER}
-Choisis dans SA cave les bouteilles qui vont le mieux avec le plat. À accord égal, préfère les bouteilles à boire en priorité (passées, à boire cette année, à leur apogée) et n'ouvre pas une bouteille « à garder » sauf si c'est vraiment l'accord parfait. Si un de SES accords validés (déjà goûtés et bien notés) correspond au plat et que ce vin ou un vin proche est en cave, privilégie-le et dis-le. Si aucun vin de la cave ne va vraiment, picks peut être vide et propose quoi acheter.`, [
+Dis d'abord quel type de vin va avec ce plat (1 à 3 styles, en termes simples), puis choisis dans SA cave les bouteilles qui vont le mieux. À accord égal, préfère les bouteilles à boire en priorité (passées, à boire cette année, à leur apogée) et n'ouvre pas une bouteille « à garder » sauf si c'est vraiment l'accord parfait. Si un de SES accords validés (déjà goûtés et bien notés) correspond au plat et que ce vin ou un vin proche est en cave, privilégie-le et dis-le. Si aucun vin de la cave ne va vraiment, picks peut être vide et propose quoi acheter.`, [
     { type: 'text', text: `Plat : ${dish}\n${details}\n\nMa cave :\n${inv.text}\n\nMes accords validés :\n${validated}` },
   ])
   const ids = new Set(inv.wines.map((w) => w.id))
-  return { ...out, picks: out.picks.filter((p) => ids.has(p.wine_id)) }
+  return { ...out, styles: out.styles.slice(0, 3), picks: out.picks.filter((p) => ids.has(p.wine_id)) }
 }
 
 const cookSchema = z.object({
