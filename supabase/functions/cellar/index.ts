@@ -485,7 +485,7 @@ async function toShopping(db: SupabaseClient, userId: string, body: { items?: un
   const week = periodOf(parisToday(), dow, (periods ?? []) as StoredPeriod[]).start
   const aisle = (aisles ?? []).find((a) => /boisson/i.test(a.name))?.id ?? (aisles ?? []).find((a) => a.name === 'Autre')?.id ?? null
   const { error } = await db.from('shopping_items').insert(labels.map((label) => ({
-    household_id: householdId, week_start: week, origin: 'manual', label: `🍷 ${label}`, aisle_id: aisle,
+    household_id: householdId, week_start: week, origin: 'manual', label: `🍷 ${label}`, aisle_id: aisle, sources: ['Ma Cave'],
   })))
   if (error) throw error
   return { added: labels.length }

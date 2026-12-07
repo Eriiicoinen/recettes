@@ -310,8 +310,9 @@ export default function Shopping() {
 
   const goWeek = (s: string) => setParams(s === thisWeek ? {} : { s }, { replace: true })
 
-  /** Noms des recettes, chacun relié à sa fiche (texte simple si la recette n'existe plus) */
-  const recipeLinks = (i: ShoppingItem) => i.sources.map((name, k) => {
+  /** Noms des recettes, chacun relié à sa fiche (texte simple si la recette n'existe plus) ;
+   *  pour un article ajouté à la main, sources contient sa provenance (Claude, Ma Cave) */
+  const recipeLinks = (i: ShoppingItem) => i.origin !== 'menu' ? `Ajouté par ${i.sources.join(', ')}` : i.sources.map((name, k) => {
     const id = recipeIds.get(name)
     return (
       <span key={name}>
@@ -474,7 +475,7 @@ export default function Shopping() {
               <div><span className="shop-qty big">{amounts(selected).main}</span>
                 {amounts(selected).detail && <span className="muted"> · il en faut {amounts(selected).detail}</span>}</div>
             )}
-            {selected.sources.length > 0 && <p className="muted small" style={{ margin: 0 }}>Pour : {recipeLinks(selected)}</p>}
+            {selected.sources.length > 0 && <p className="muted small" style={{ margin: 0 }}>{selected.origin === 'menu' && 'Pour : '}{recipeLinks(selected)}</p>}
             {selected.origin === 'recurring' && <p className="muted small inline-icon" style={{ margin: 0 }}><Repeat size={14} /> Ajouté chaque semaine</p>}
 
             <div className="sheet-section">Cette semaine</div>

@@ -407,7 +407,7 @@ async function getShoppingList(ctx: Ctx, a: Record<string, unknown>) {
   type It = { label: string; quantity: number | null; unit: string | null; aisle_id: string | null; sources: string[]; is_staple: boolean; hidden: boolean; checked: boolean; origin: string }
   const list = ((items ?? []) as It[]).filter((i) => !i.hidden)
   if (!list.length) return text(`Liste vide pour la semaine du ${week} : ajoute des recettes au menu (add_to_week).`)
-  const line = (i: It) => `- ${i.checked ? '[x] ' : ''}${i.label}${fmtAmount(i.quantity, i.unit) ? ` : ${fmtAmount(i.quantity, i.unit)}` : ''}${i.sources.length ? ` (${i.sources.join(', ')})` : ''}`
+  const line = (i: It) => `- ${i.checked ? '[x] ' : ''}${i.label}${fmtAmount(i.quantity, i.unit) ? ` : ${fmtAmount(i.quantity, i.unit)}` : ''}${i.sources.length ? ` (${i.origin === 'menu' ? '' : 'ajouté par '}${i.sources.join(', ')})` : ''}`
   const out = [`Liste de courses — semaine du ${week}`]
   for (const aisle of [...(aisles ?? []), { id: null, name: 'Sans rayon' }]) {
     const inAisle = list.filter((i) => !i.is_staple && (i.aisle_id ?? null) === aisle.id)
@@ -433,7 +433,8 @@ async function addShoppingItem(ctx: Ctx, a: Record<string, unknown>) {
   const aisleId = (name: string | null) => (aisles ?? []).find((x) => x.name === name)?.id ?? null
   // Rayon : celui de l'ingrédient connu, sinon deviné comme dans l'application (« Lait » → Crèmerie), sinon « Autre »
   const { error } = await ctx.db.from('shopping_items').insert(labels.map((l) => ({
-    household_id: ctx.householdId, week_start: week, origin: 'manual', label: capitalize(l),
+    // sources : pour un article ajouté à la main, sa provenance (affichée « Ajouté par Claude » dans l'appli)
+    household_id: ctx.householdId, week_start: week, origin: 'manual', label: capitalize(l), sources: ['Claude'],
     aisle_id: aisleOf.get(ingKey(l)) ?? aisleId(guessAisleName(l)) ?? aisleId('Autre'),
   })))
   if (error) return text(`Ajout impossible : ${error.message}`, true)
