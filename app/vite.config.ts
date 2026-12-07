@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
@@ -7,6 +8,7 @@ const base = process.env.BASE_PATH ?? '/'
 
 export default defineConfig({
   base,
+  test: { include: ['src/**/*.test.ts'] },
   // Règles partagées avec les fonctions Supabase (supabase/functions/_shared)
   server: { fs: { allow: ['..'] } },
   plugins: [

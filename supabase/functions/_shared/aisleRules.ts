@@ -29,11 +29,21 @@ function simplify(s: string) {
   return s.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().replace(/œ/g, 'oe').replace(/æ/g, 'ae').trim()
 }
 
-/** Nom du rayon par défaut correspondant à l'article, ou null. */
+/**
+ * Nom du rayon par défaut correspondant à l'article, ou null.
+ * L'expression la plus précise l'emporte : « lait de coco » (Épicerie) plutôt que « lait » (Crèmerie).
+ */
 export function guessAisleName(label: string): string | null {
   const n = ` ${simplify(label)} `
+  let best: string | null = null
+  let bestLen = 0
   for (const [aisleName, words] of RULES) {
-    if (words.some((w) => n.includes(` ${w}`) || n.includes(`${w} `) || n.trim() === w.trim())) return aisleName
+    for (const w of words) {
+      if (w.trim().length > bestLen && (n.includes(` ${w}`) || n.includes(`${w} `) || n.trim() === w.trim())) {
+        best = aisleName
+        bestLen = w.trim().length
+      }
+    }
   }
-  return null
+  return best
 }
