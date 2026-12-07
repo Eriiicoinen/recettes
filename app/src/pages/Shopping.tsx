@@ -18,7 +18,7 @@ import { useRealtime } from '../lib/realtime'
 import { supabase, type Member } from '../lib/supabase'
 import { nextPeriodStart, prevPeriodStart, weekStartOf, relativeWeek, todayISO, weekLabel } from '../lib/week'
 
-type Cache = { items: ShoppingItem[]; aisles: Aisle[]; members: Member[]; missing: string[]; ingredients?: Ingredient[]; products?: [string, StoreProduct][] }
+type Cache = { items: ShoppingItem[]; aisles: Aisle[]; members: Member[]; missing: string[]; ingredients?: Ingredient[]; products?: [string, StoreProduct][]; recipeIds?: [string, string][] }
 
 export default function Shopping() {
   const { household, me } = useSession()
@@ -38,6 +38,8 @@ export default function Shopping() {
   const [newLabel, setNewLabel] = useState('')
   const [recurring, setRecurring] = useState<RecurringItem[]>([])
   const [products, setProducts] = useState<Map<string, StoreProduct>>(new Map())
+  // Nom de recette → id, pour relier chaque article aux recettes qui l'utilisent
+  const [recipeIds, setRecipeIds] = useState<Map<string, string>>(new Map())
   // Mode drive : bouton « ouvrir sur le site du magasin » sur chaque article (choix mémorisé sur ce téléphone)
   const [drive, setDrive] = useState(() => { try { return localStorage.getItem('recettes.drive') === '1' } catch { return false } })
   const toggleDrive = () => setDrive((d) => {
@@ -72,7 +74,7 @@ export default function Shopping() {
     try {
       await flush()
       const miss = withSync ? await syncList(household.id, week, week === thisWeek) : null
-      const [list, a, m, ing, rec, prod] = await Promise.all([
+      const [list, a, m, ing, rec, prod, rids] = await Promise.all([
         listItems(household.id, week),
         listAisles(household.id),
         supabase.from('household_members').select('household_id, user_id, display_name').eq('household_id', household.id)
@@ -80,6 +82,8 @@ export default function Shopping() {
         listIngredients(household.id),
         listRecurring(household.id),
         listStoreProducts(household.id).catch(() => new Map<string, StoreProduct>()),
+        supabase.from('recipes').select('id, name').eq('household_id', household.id)
+          .then(({ data }) => new Map((data ?? []).map((r) => [r.name as string, r.id as string]))),
       ])
       if (n !== loadSeq.current) return
       setItems(list)
@@ -88,9 +92,10 @@ export default function Shopping() {
       setIngredients(ing)
       setRecurring(rec)
       setProducts(prod)
+      setRecipeIds(rids)
       if (miss) setMissing(miss)
       setError('')
-      persist({ items: list, aisles: a, members: m, ingredients: ing, products: [...prod], ...(miss ? { missing: miss } : {}) })
+      persist({ items: list, aisles: a, members: m, ingredients: ing, products: [...prod], recipeIds: [...rids], ...(miss ? { missing: miss } : {}) })
     } catch (e) {
       if (n !== loadSeq.current) return
       const cached = cacheGet<Cache>(cacheKey)
@@ -101,6 +106,7 @@ export default function Shopping() {
         setMissing(cached.missing)
         setIngredients(cached.ingredients ?? [])
         setProducts(new Map(cached.products ?? []))
+        setRecipeIds(new Map(cached.recipeIds ?? []))
       } else if (!cached && itemsRef.current === null) {
         setItems([])
       }
@@ -117,6 +123,7 @@ export default function Shopping() {
     setMissing(cached?.missing ?? [])
     setIngredients(cached?.ingredients ?? [])
     setProducts(new Map(cached?.products ?? []))
+    setRecipeIds(new Map(cached?.recipeIds ?? []))
     void load(true)
     const b = burst.current
     return () => { clearTimeout(b.timer) }
@@ -303,9 +310,21 @@ export default function Shopping() {
 
   const goWeek = (s: string) => setParams(s === thisWeek ? {} : { s }, { replace: true })
 
+  /** Noms des recettes, chacun relié à sa fiche (texte simple si la recette n'existe plus) */
+  const recipeLinks = (i: ShoppingItem) => i.sources.map((name, k) => {
+    const id = recipeIds.get(name)
+    return (
+      <span key={name}>
+        {k > 0 && ' · '}
+        {id ? <Link to={`/recettes/${id}`} className="shop-recipe">{name}</Link> : name}
+      </span>
+    )
+  })
+
   // Fonction de rendu (et non composant défini ici) : sinon chaque rendu démonte et recrée toutes les lignes
   const row = (i: ShoppingItem) => (
-    <li key={i.id} className={i.checked ? 'shop-row done' : 'shop-row'}>
+    <li key={i.id} className={['shop-row', i.checked && 'done', i.sources.length > 0 && 'has-sources'].filter(Boolean).join(' ')}>
+      <div className="shop-body">
       <button className="shop-check" onClick={() => toggle(i)} aria-pressed={i.checked}>
         <span className="box" aria-hidden>{i.checked && <Check size={18} strokeWidth={3} />}</span>
         <span className="shop-main">
@@ -315,6 +334,8 @@ export default function Shopping() {
           {i.checked && i.checked_by && i.checked_by !== me?.user_id && <span className="muted small"> · {memberName(i.checked_by)}</span>}
         </span>
       </button>
+      {i.sources.length > 0 && <div className="shop-sources muted small">{recipeLinks(i)}</div>}
+      </div>
       {drive && !i.checked && (() => {
         const known = products.get(itemKey(i.label))
         return (
@@ -453,7 +474,7 @@ export default function Shopping() {
               <div><span className="shop-qty big">{amounts(selected).main}</span>
                 {amounts(selected).detail && <span className="muted"> · il en faut {amounts(selected).detail}</span>}</div>
             )}
-            {selected.sources.length > 0 && <p className="muted small" style={{ margin: 0 }}>Pour : {selected.sources.join(', ')}</p>}
+            {selected.sources.length > 0 && <p className="muted small" style={{ margin: 0 }}>Pour : {recipeLinks(selected)}</p>}
             {selected.origin === 'recurring' && <p className="muted small inline-icon" style={{ margin: 0 }}><Repeat size={14} /> Ajouté chaque semaine</p>}
 
             <div className="sheet-section">Cette semaine</div>
