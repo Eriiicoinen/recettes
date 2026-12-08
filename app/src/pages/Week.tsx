@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom'
 import CopyWeekSheet from '../components/week/CopyWeekSheet'
 import FillSheet from '../components/week/FillSheet'
 import ItemSheet from '../components/week/ItemSheet'
+import MealDrinksSheet from '../components/week/MealDrinksSheet'
 import PlanSheet from '../components/week/PlanSheet'
 import PeriodSheet from '../components/week/PeriodSheet'
 import RecipePicker from '../components/week/RecipePicker'
@@ -40,6 +41,7 @@ export default function Week() {
   const [members, setMembers] = useState<Member[]>([])
   const [picker, setPicker] = useState<Target | null>(null)
   const [selected, setSelected] = useState<WeekItem | null>(null)
+  const [drinksFor, setDrinksFor] = useState<{ day: string; meal: Meal } | null>(null)
   const [moving, setMoving] = useState<WeekItem | null>(null)
   const [planning, setPlanning] = useState(false)
   const [editingPeriod, setEditingPeriod] = useState(false)
@@ -293,6 +295,8 @@ export default function Week() {
           people={household?.people ?? 2}
           hasLeftovers={(items ?? []).some((i) => i.leftover_of === selected.id)}
           members={members}
+          mealSize={selected.day ? slot(selected.day, selected.meal!).length : 1}
+          onDrinks={() => { setDrinksFor({ day: selected.day!, meal: selected.meal! }); setSelected(null) }}
           onCook={(uid) => act(() => updateWeekItem(selected.id, { cook_id: uid })).then(() => setSelected({ ...selected, cook_id: uid }))}
           onClose={() => setSelected(null)}
           onServings={(n) => act(() => updateWeekItem(selected.id, { servings: n })).then(() => setSelected({ ...selected, servings: n }))}
@@ -310,6 +314,15 @@ export default function Week() {
             const parent = s.leftover_of ? (items ?? []).find((i) => i.id === s.leftover_of) : undefined
             void act(() => (s.leftover_of ? removeLeftovers(s, parent) : removeWeekItem(s.id)))
           }}
+        />
+      )}
+
+      {drinksFor && (
+        <MealDrinksSheet
+          title={`${dayLabel(drinksFor.day)} · ${drinksFor.meal === 'midi' ? 'Midi' : 'Soir'}`}
+          dishes={slot(drinksFor.day, drinksFor.meal).map((i) => ({ recipe_id: i.recipe_id, name: itemName(i) }))}
+          householdId={household?.id}
+          onClose={() => setDrinksFor(null)}
         />
       )}
 

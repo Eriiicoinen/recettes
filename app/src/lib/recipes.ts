@@ -35,14 +35,25 @@ export type Recipe = {
 
 export type Drink = { name: string; style: 'rouge' | 'blanc' | 'rosé' | 'bulles' | 'doux' | 'autre'; why: string }
 
-/** Demande à Claude des vins pour une recette ; ils sont enregistrés dans la recette. */
-export async function suggestDrinks(recipeId: string): Promise<Drink[]> {
-  const { data, error } = await supabase.functions.invoke('drinks', { body: { recipe_id: recipeId } })
+async function invokeDrinks(body: object) {
+  const { data, error } = await supabase.functions.invoke('drinks', { body })
   if (error) {
     const payload = 'context' in error ? await (error.context as Response).json().catch(() => null) : null
     throw new Error(payload?.error ?? 'Suggestion impossible : vérifie ta connexion.')
   }
-  return data.drinks as Drink[]
+  return data
+}
+
+/** Demande à Claude des vins pour une recette ; ils sont enregistrés dans la recette. */
+export async function suggestDrinks(recipeId: string): Promise<Drink[]> {
+  return (await invokeDrinks({ recipe_id: recipeId })).drinks as Drink[]
+}
+
+export type MealDrinks = { meal: Drink[]; dessert: { dish: string; drinks: Drink[] } | null }
+
+/** Vins pour un repas entier (tous les plats d'un créneau ensemble), dessert à part. Rien n'est enregistré. */
+export async function suggestMealDrinks(dishes: { recipe_id: string | null; name: string }[]): Promise<MealDrinks> {
+  return (await invokeDrinks({ meal: dishes })) as MealDrinks
 }
 
 export type Ingredient = {

@@ -1,4 +1,4 @@
-import { Utensils } from 'lucide-react'
+import { Utensils, Wine } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { yieldLabel, type Recipe } from '../../lib/recipes'
 import type { Member } from '../../lib/supabase'
@@ -6,9 +6,9 @@ import { dayLabel, defaultServings, type WeekItem } from '../../lib/week'
 import Sheet from '../Sheet'
 
 /** Actions sur un repas de la semaine : quantité, invités, restes, déplacer, retirer. */
-export default function ItemSheet({ item, name, recipe, people, hasLeftovers, members, onCook, onClose, onServings, onMove, onToBasket, onLeftovers, onRemove }: {
+export default function ItemSheet({ item, name, recipe, people, hasLeftovers, members, mealSize, onDrinks, onCook, onClose, onServings, onMove, onToBasket, onLeftovers, onRemove }: {
   item: WeekItem; name: string; recipe: Recipe | null; people: number; hasLeftovers: boolean
-  members: Member[]; onCook: (userId: string | null) => void; onClose: () => void
+  members: Member[]; mealSize: number; onDrinks: () => void; onCook: (userId: string | null) => void; onClose: () => void
   onServings: (n: number) => void; onMove: () => void; onToBasket: () => void; onLeftovers: () => void; onRemove: () => void
 }) {
   const servings = item.servings ?? (recipe ? defaultServings(recipe, people) : 1)
@@ -49,6 +49,11 @@ export default function ItemSheet({ item, name, recipe, people, hasLeftovers, me
         )}
         {hasLeftovers && <p className="muted small" style={{ margin: 0 }}>Cuisiné en double : les restes sont prévus au repas suivant.</p>}
         {item.leftover_of && <p className="muted small" style={{ margin: 0 }}>Retirer ces restes remet le plat d'origine en quantité simple.</p>}
+        {item.day && (
+          <button className="btn" onClick={onDrinks}>
+            <Wine size={18} /> Qu'est-ce qu'on boit avec {mealSize > 1 ? `ce repas (${mealSize} plats)` : 'ce repas'} ?
+          </button>
+        )}
         {recipe && <Link className="btn" to={`/recettes/${recipe.id}`}>Ouvrir la recette</Link>}
         <button className="btn" onClick={onMove}>{item.day ? 'Déplacer…' : 'Placer dans un créneau…'}</button>
         {item.day && <button className="btn" onClick={onToBasket}>Remettre sans jour précis</button>}
