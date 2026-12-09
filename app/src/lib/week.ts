@@ -109,9 +109,9 @@ export async function listWeek(householdId: string, start: string): Promise<Week
   return data as WeekItem[]
 }
 
-/** Parts à prévoir : la taille du foyer pour une recette « pour N personnes », le rendement d'origine sinon (20 cookies). */
-export function defaultServings(recipe: Pick<Recipe, 'servings' | 'yield_unit'>, people: number | undefined) {
-  return recipe.yield_unit ? recipe.servings : people || recipe.servings
+/** Parts à prévoir : les proportions de la recette telles quelles ; on ne les change que si on le demande au moment de l'ajout. */
+export function defaultServings(recipe: Pick<Recipe, 'servings'>) {
+  return recipe.servings
 }
 
 export async function addToWeek(householdId: string, start: string, item: {
@@ -180,9 +180,9 @@ export function nextSlot(day: string, meal: Meal): { day: string; meal: Meal } {
 }
 
 /** Cuisine le double et place « Restes : … » au repas suivant (éventuellement la semaine d'après). */
-export async function makeLeftovers(item: WeekItem, recipe: Recipe, people: number) {
+export async function makeLeftovers(item: WeekItem, recipe: Recipe) {
   if (!item.day || !item.meal) throw new Error("Place d'abord ce repas sur un jour.")
-  await updateWeekItem(item.id, { servings: (item.servings ?? defaultServings(recipe, people)) * 2 })
+  await updateWeekItem(item.id, { servings: (item.servings ?? defaultServings(recipe)) * 2 })
   const next = nextSlot(item.day, item.meal)
   await addToWeek(item.household_id, weekStartOf(next.day), { free_text: `Restes : ${recipe.name}`, ...next, leftover_of: item.id })
 }
@@ -318,19 +318,19 @@ export function dropProposal(proposals: Proposal[], index: number): Proposal[] {
 }
 
 /** Enregistre les propositions retenues. */
-export async function applyProposals(householdId: string, start: string, proposals: Proposal[], people: number) {
+export async function applyProposals(householdId: string, start: string, proposals: Proposal[]) {
   const created = new Map<number, WeekItem>()
   for (const [i, p] of proposals.entries()) {
     if (p.leftoverOf != null) continue
     const double = proposals.some((x) => x.leftoverOf === i) ? 2 : 1
     if (p.basketItem) {
       const patch: Partial<Pick<WeekItem, 'day' | 'meal' | 'servings'>> = { day: p.day, meal: p.meal }
-      if (double === 2 && p.recipe) patch.servings = (p.basketItem.servings ?? defaultServings(p.recipe, people)) * 2
+      if (double === 2 && p.recipe) patch.servings = (p.basketItem.servings ?? defaultServings(p.recipe)) * 2
       await updateWeekItem(p.basketItem.id, patch)
       created.set(i, { ...p.basketItem, ...patch })
     } else if (p.recipe) {
       created.set(i, await addToWeek(householdId, start, {
-        recipe_id: p.recipe.id, day: p.day, meal: p.meal, servings: defaultServings(p.recipe, people) * double,
+        recipe_id: p.recipe.id, day: p.day, meal: p.meal, servings: defaultServings(p.recipe) * double,
       }))
     }
   }

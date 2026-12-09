@@ -111,7 +111,7 @@ export default function Today() {
               </div>
             ) : list.map((i) => {
               const r = i.recipe_id ? recipes.get(i.recipe_id) : undefined
-              const parts = r ? i.servings ?? defaultServings(r, household?.people) : null
+              const parts = r ? i.servings ?? defaultServings(r) : null
               return (
                 <div key={i.id} className="meal-item">
                   {r ? (
@@ -183,7 +183,7 @@ export default function Today() {
           basket={weekStartOf(picking.day) === week ? basket : []}
           basketName={name}
           onPickRecipe={(r) => void replace(picking, () => addToWeek(household.id, weekStartOf(picking.day), {
-            recipe_id: r.id, servings: defaultServings(r, household.people), ...picking,
+            recipe_id: r.id, servings: defaultServings(r), ...picking,
           }))}
           onPickBasket={(item) => void replace(picking, () => updateWeekItem(item.id, picking))}
           onFreeText={(t) => void replace(picking, () => addToWeek(household.id, weekStartOf(picking.day), { free_text: t, ...picking }))}

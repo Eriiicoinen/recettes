@@ -82,7 +82,7 @@ export default function Settings() {
         <div className="row between">
           <div>
             <h2>Nous sommes</h2>
-            <div className="muted small">Quantités prévues quand une recette est ajoutée à la semaine</div>
+            <div className="muted small">Quantités des repas simples et des idées de recettes</div>
           </div>
           <div className="stepper">
             <button onClick={() => setPeople(household.people - 1)} aria-label="Moins de personnes">−</button>
@@ -92,8 +92,8 @@ export default function Settings() {
         </div>
         {peopleError && <p className="error" style={{ margin: 0 }}>{peopleError}</p>}
         <p className="muted small" style={{ margin: 0 }}>
-          Une recette « pour 6 » est prévue pour {household.people} ; les recettes en pièces (20 cookies) gardent leur rendement.
-          Les invités et les restes s'ajustent repas par repas dans l'onglet Semaine.
+          Une recette ajoutée à la semaine garde ses proportions (« pour 6 » reste pour 6).
+          Pour réduire ou augmenter, change les parts au moment de l'ajout ou repas par repas dans l'onglet Semaine.
         </p>
       </div>
 

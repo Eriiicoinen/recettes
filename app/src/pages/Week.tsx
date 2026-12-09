@@ -117,7 +117,7 @@ export default function Week() {
     const t = picker!
     setPicker(null)
     await act(() => addToWeek(household!.id, start, {
-      recipe_id: recipe.id, servings: defaultServings(recipe, household!.people), ...(t === 'basket' ? {} : t),
+      recipe_id: recipe.id, servings: defaultServings(recipe), ...(t === 'basket' ? {} : t),
     }))
   }
   async function pickFreeText(textValue: string) {
@@ -269,7 +269,7 @@ export default function Week() {
           onFill={() => { setPlanning(false); setFilling(true) }}
           onCopy={() => { setPlanning(false); setCopying(true) }}
           onAddUnplaced={() => { setPlanning(false); setPicker('basket') }}
-          onAddIdea={(r) => void act(() => addToWeek(household.id, start, { recipe_id: r.id, servings: defaultServings(r, household.people) }))}
+          onAddIdea={(r) => void act(() => addToWeek(household.id, start, { recipe_id: r.id, servings: defaultServings(r) }))}
         />
       )}
 
@@ -292,7 +292,6 @@ export default function Week() {
           item={selected}
           name={itemName(selected)}
           recipe={selected.recipe_id ? recipes.get(selected.recipe_id) ?? null : null}
-          people={household?.people ?? 2}
           hasLeftovers={(items ?? []).some((i) => i.leftover_of === selected.id)}
           members={members}
           mealSize={selected.day ? slot(selected.day, selected.meal!).length : 1}
@@ -306,7 +305,7 @@ export default function Week() {
             const s = selected
             const r = recipes.get(s.recipe_id!)
             setSelected(null)
-            if (r) void act(() => makeLeftovers(s, r, household!.people))
+            if (r) void act(() => makeLeftovers(s, r))
           }}
           onRemove={() => {
             const s = selected
@@ -345,7 +344,7 @@ export default function Week() {
           recipes={[...recipes.values()]}
           lastCooked={lastCookedMap(stats)}
           onClose={() => setFilling(false)}
-          onApply={(proposals) => { setFilling(false); void act(() => applyProposals(household.id, start, proposals, household.people)) }}
+          onApply={(proposals) => { setFilling(false); void act(() => applyProposals(household.id, start, proposals)) }}
         />
       )}
     </section>

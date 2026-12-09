@@ -12,7 +12,7 @@ import Sheet from '../components/Sheet'
 import { deleteRecipePhotos, setRecipePhoto } from '../lib/photos'
 import { useSession } from '../lib/session'
 import { findDurations, formatClock, useTimers } from '../lib/timers'
-import { addToWeek, defaultServings, nextPeriodStart, weekStartOf, relativeWeek, todayISO, weekLabel, weeksContaining } from '../lib/week'
+import { addToWeek, nextPeriodStart, weekStartOf, relativeWeek, todayISO, weekLabel, weeksContaining } from '../lib/week'
 
 type WakeLockSentinelLike = { release: () => Promise<void> }
 
@@ -94,8 +94,8 @@ export default function RecipeDetail() {
   async function plan(week: string) {
     if (!household || !recipe) return
     setPlanOpen(false)
-    // Quantité laissée telle quelle : la taille du foyer ; sinon celle choisie avec le sélecteur
-    const n = servings === recipe.servings ? defaultServings(recipe, household.people) : servings
+    // Proportions de la recette, sauf si on en a choisi d'autres avec le sélecteur
+    const n = servings
     await addToWeek(household.id, week, { recipe_id: recipe.id, servings: n })
     setPlanned(`Ajoutée : ${relativeWeek(week).toLowerCase()}`)
   }

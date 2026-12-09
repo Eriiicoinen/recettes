@@ -6,12 +6,12 @@ import { dayLabel, defaultServings, type WeekItem } from '../../lib/week'
 import Sheet from '../Sheet'
 
 /** Actions sur un repas de la semaine : quantité, invités, restes, déplacer, retirer. */
-export default function ItemSheet({ item, name, recipe, people, hasLeftovers, members, mealSize, onDrinks, onCook, onClose, onServings, onMove, onToBasket, onLeftovers, onRemove }: {
-  item: WeekItem; name: string; recipe: Recipe | null; people: number; hasLeftovers: boolean
+export default function ItemSheet({ item, name, recipe, hasLeftovers, members, mealSize, onDrinks, onCook, onClose, onServings, onMove, onToBasket, onLeftovers, onRemove }: {
+  item: WeekItem; name: string; recipe: Recipe | null; hasLeftovers: boolean
   members: Member[]; mealSize: number; onDrinks: () => void; onCook: (userId: string | null) => void; onClose: () => void
   onServings: (n: number) => void; onMove: () => void; onToBasket: () => void; onLeftovers: () => void; onRemove: () => void
 }) {
-  const servings = item.servings ?? (recipe ? defaultServings(recipe, people) : 1)
+  const servings = item.servings ?? (recipe ? defaultServings(recipe) : 1)
   const forPeople = recipe && !recipe.yield_unit
   return (
     <Sheet title={name} onClose={onClose}>
