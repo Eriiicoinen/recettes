@@ -60,7 +60,7 @@ export const CELLAR_TOOLS = [
         query: { type: 'string', description: 'Si pas de wine_id : appellation, domaine, millésime…' },
         reason: { type: 'string', enum: ['bue', 'offerte', 'cassée', 'bouchonnée', 'autre'], description: 'Défaut : bue' },
         dish: { type: 'string', description: 'Plat servi avec' },
-        rating: { type: 'integer', minimum: 1, maximum: 20, description: 'Note sur 20' },
+        rating: { type: 'integer', minimum: 0, maximum: 20, description: 'Note sur 20' },
         comment: { type: 'string' },
       },
     },
@@ -180,7 +180,7 @@ async function removeBottle(ctx: Ctx, a: Record<string, unknown>) {
   const reason = ['bue', 'offerte', 'cassée', 'bouchonnée', 'autre'].includes(String(a.reason)) ? String(a.reason) : 'bue'
   const { error } = await ctx.db.from('cellar_bottles').delete().eq('id', b.id)
   if (error) throw error
-  const rating = Number.isInteger(a.rating) && (a.rating as number) >= 1 && (a.rating as number) <= 20 ? a.rating as number : null
+  const rating = Number.isInteger(a.rating) && (a.rating as number) >= 0 && (a.rating as number) <= 20 ? a.rating as number : null
   await ctx.db.from('cellar_movements').insert({
     household_id: ctx.householdId, wine_id: w.id, kind: 'out', reason, by_user: ctx.userId,
     dish: typeof a.dish === 'string' ? a.dish : null, rating, favorite: (rating ?? 0) >= 18, comment: typeof a.comment === 'string' ? a.comment : null,
@@ -199,7 +199,7 @@ async function cellarJournal(ctx: Ctx, a: Record<string, unknown>) {
   const byId = new Map(wines.map((w) => [w.id, w]))
   const journal = (moves ?? []).map((m) => {
     const w = byId.get(m.wine_id)
-    return `- ${m.at.slice(0, 10)} ${m.reason} : ${w ? title(w) : '?'}${m.dish ? ` avec ${m.dish}` : ''}${m.rating ? ` — ${m.rating}/20` : ''}${m.favorite ? ' — coup de cœur' : ''}${m.rebuy ? ' — à racheter' : ''}${m.comment ? ` — « ${m.comment} »` : ''}`
+    return `- ${m.at.slice(0, 10)} ${m.reason} : ${w ? title(w) : '?'}${m.dish ? ` avec ${m.dish}` : ''}${m.rating != null ? ` — ${m.rating}/20` : ''}${m.favorite ? ' — coup de cœur' : ''}${m.rebuy ? ' — à racheter' : ''}${m.comment ? ` — « ${m.comment} »` : ''}`
   })
   const count = (f: (w: WineRow) => string) => {
     const m = new Map<string, number>()

@@ -51,7 +51,7 @@ Deno.serve(async (req) => {
         const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString()
         const { data: moves } = await admin.from('cellar_movements').select('id, at, rating, favorite, cellar_wines(*)')
           .eq('household_id', h).eq('kind', 'out').eq('reason', 'bue').gte('at', since)
-        const unrated = (moves ?? []).filter((m) => !m.rating && !m.favorite)
+        const unrated = (moves ?? []).filter((m) => m.rating == null && !m.favorite)
         if (unrated.length) {
           const w = unrated[0].cellar_wines as unknown as Wine
           out.push({ title: `🍷 Alors, ce ${title(w)} ?`, body: 'Note-le en deux secondes, pour t\'en souvenir et savoir s\'il faut le racheter.', url: '#/accueil' })

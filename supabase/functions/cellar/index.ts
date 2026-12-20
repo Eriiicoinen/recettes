@@ -226,12 +226,12 @@ async function tastings(db: SupabaseClient) {
   ])
   const lines: string[] = []
   for (const m of moves ?? []) {
-    if (!m.rating && !m.score && !m.favorite && !m.rebuy && !m.comment && !(m.aromas as string[]).length) continue
+    if (m.rating == null && !m.score && !m.favorite && !m.rebuy && !m.comment && !(m.aromas as string[]).length) continue
     const w = m.cellar_wines as unknown as { producer: string | null; appellation: string | null; cuvee: string | null; color: string; vintage: number | null; region: string | null; grapes: string[]; profile: string | null } | null
     if (!w) continue
     const s = m.structure as Record<string, number> | null
     lines.push(`- ${w.color} | ${[w.appellation, w.cuvee, w.producer].filter(Boolean).join(' · ')} ${w.vintage ?? 'NM'} | ${w.region ?? '?'} | ${w.grapes.join(', ')} | ${w.profile ?? ''}`
-      + `${m.rating ? ` | ${m.rating}/20` : ''}${m.score ? ` | ${m.score}/100` : ''}${m.favorite ? ' | COUP DE CŒUR' : ''}${m.rebuy ? ' | à racheter' : ''}`
+      + `${m.rating != null ? ` | ${m.rating}/20` : ''}${m.score ? ` | ${m.score}/100` : ''}${m.favorite ? ' | COUP DE CŒUR' : ''}${m.rebuy ? ' | à racheter' : ''}`
       + `${(m.aromas as string[]).length ? ` | arômes : ${(m.aromas as string[]).join(', ')}` : ''}${s ? ` | bouche : ${Object.entries(s).map(([k, v]) => `${k} ${v}/5`).join(', ')}` : ''}`
       + `${m.dish ? ` | avec ${m.dish}` : ''}${m.comment ? ` | « ${m.comment} »` : ''}`)
   }
@@ -386,7 +386,7 @@ async function balance(db: SupabaseClient) {
   ])
   const drunk = (moves ?? []).map((m) => {
     const w = m.cellar_wines as unknown as { color: string; appellation: string | null; region: string | null } | null
-    return `- ${m.at.slice(0, 10)} ${m.reason} : ${w?.color ?? '?'} ${w?.appellation ?? ''} (${w?.region ?? '?'})${m.dish ? ` avec ${m.dish}` : ''}${m.rating ? ` note ${m.rating}/20` : ''}`
+    return `- ${m.at.slice(0, 10)} ${m.reason} : ${w?.color ?? '?'} ${w?.appellation ?? ''} (${w?.region ?? '?'})${m.dish ? ` avec ${m.dish}` : ''}${m.rating != null ? ` note ${m.rating}/20` : ''}`
   }).join('\n')
   const eaten = (meals ?? []).map((m) => {
     const r = m.recipes as unknown as { name: string; category: string } | null
@@ -519,7 +519,7 @@ async function catalog(db: SupabaseClient, body: { image?: Img; images?: Img[]; 
   const { data: moves } = await db.from('cellar_movements').select('rating, cellar_wines(color, appellation)').eq('kind', 'out').eq('reason', 'bue').gte('at', since).limit(200)
   const drunk = (moves ?? []).map((m) => {
     const w = m.cellar_wines as unknown as { color: string; appellation: string | null } | null
-    return w ? `${w.color} ${w.appellation ?? ''}${m.rating ? ` (${m.rating}/20)` : ''}` : ''
+    return w ? `${w.color} ${w.appellation ?? ''}${m.rating != null ? ` (${m.rating}/20)` : ''}` : ''
   }).filter(Boolean).join(' ; ')
   const year = new Date().getFullYear()
   return await ask(catalogSchema, `${SOMMELIER}
