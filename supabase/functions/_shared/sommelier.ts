@@ -26,11 +26,16 @@ export function levels(wines: Priced[]): Map<string, Occasion> {
   return new Map(priced.map(({ id, price }) => [id, price >= high && price > low ? 'grande' : price <= low && price < high ? 'simple' : 'bonne']))
 }
 
+/** Une bouteille n'est écartée d'un repas simple que si elle coûte nettement plus que le prix médian de la cave. */
+const FAR_ABOVE = 1.5
+
 /** Les vins que le sommelier peut proposer : sans les plus belles bouteilles pour un repas simple, ni ceux déjà vus. */
 export function choices<W extends Priced>(wines: W[], occasion: Occasion | null, avoid: string[]): { wine: W; level: Occasion | null }[] {
   const level = levels(wines)
+  const prices = wines.map((w) => Number(w.price_eur)).filter((p) => p > 0).sort((a, b) => a - b)
+  const tooFine = (c: { wine: W; level: Occasion | null }) => c.level === 'grande' && Number(c.wine.price_eur) >= quantile(prices, 0.5) * FAR_ABOVE
   return wines.map((wine) => ({ wine, level: level.get(wine.id) ?? null }))
-    .filter((c) => !(occasion === 'simple' && c.level === 'grande') && !avoid.includes(c.wine.id))
+    .filter((c) => !(occasion === 'simple' && tooFine(c)) && !avoid.includes(c.wine.id))
 }
 
 /** Consigne ajoutée selon l'occasion. */

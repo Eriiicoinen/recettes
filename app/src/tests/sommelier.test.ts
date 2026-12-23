@@ -27,6 +27,11 @@ describe('bouteilles proposables', () => {
   it('un repas simple ne montre pas les plus belles bouteilles', () => {
     expect(ids(choices(wines, 'simple', []))).toEqual(['petit', 'moyen', 'inconnu'])
   })
+  it('un repas simple garde tout quand les prix se ressemblent', () => {
+    expect(ids(choices(cave({ a: 9, b: 10 }), 'simple', []))).toEqual(['a', 'b'])
+    expect(ids(choices(cave({ a: 12, b: 14, c: 15, d: 18 }), 'simple', []))).toEqual(['a', 'b', 'c', 'd'])
+    expect(ids(choices(cave({ a: null, b: null }), 'simple', []))).toEqual(['a', 'b'])
+  })
   it('les autres occasions, ou une ancienne version de l\'app, montrent toute la cave', () => {
     for (const o of ['bonne', 'grande', null] as const) expect(ids(choices(wines, o, []))).toEqual(['petit', 'moyen', 'grand', 'inconnu'])
   })
