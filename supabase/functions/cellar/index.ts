@@ -1,6 +1,6 @@
 // Ma Cave : le sommelier. Toutes les requêtes passent par les droits de l'utilisateur connecté (RLS).
 // POST { action: 'scan', image: { media_type, data } }            → { wine }   (lecture d'étiquette + fiche enrichie)
-// POST { action: 'pair', dish, recipe_id? }                        → { picks, buy, tip }   (quel vin de ma cave avec ce plat)
+// POST { action: 'pair', dish, recipe_id?, occasion?, avoid? }     → { picks, buy, tip }   (quel vin de ma cave avec ce plat ; avoid = id des vins déjà proposés)
 // POST { action: 'cook', wine_id }                                 → { recipes, ideas }    (que cuisiner avec ce vin)
 // POST { action: 'balance' }                                       → { summary, gaps, buy } (équilibre de la cave)
 // POST { action: 'event', guests, menu }                           → { plan, missing, tip } (repas avec invités)
@@ -17,6 +17,7 @@ import { zodOutputFormat } from 'npm:@anthropic-ai/sdk@1.10.0/helpers/zod'
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2.119.2'
 import { z } from 'npm:zod@4.6.7'
 import { periodOf, type StoredPeriod } from '../_shared/period.ts'
+import { asOccasion, choices, OCCASION_RULES, type Occasion } from '../_shared/sommelier.ts'
 import { trackingFetch, withUsage } from '../_shared/usage.ts'
 
 // Modèles modifiables sans redéployer (secrets Supabase) :
@@ -287,26 +288,29 @@ Propose 5 vins à découvrir qui devraient lui plaire d'après son profil de go�
 type InvWine = {
   id: string; producer: string | null; cuvee: string | null; appellation: string | null; region: string | null; color: string
   vintage: number | null; grapes: string[]; drink_from: number | null; peak_from: number | null; peak_until: number | null; drink_until: number | null
-  serving_temp: string | null; decant_minutes: number | null; profile: string | null
+  serving_temp: string | null; decant_minutes: number | null; profile: string | null; price_eur: number | string | null
   cellar_bottles: { id: string; reserved_for: string | null }[]
 }
 
 async function inventory(db: SupabaseClient, includeReserved = false) {
   const { data, error } = await db.from('cellar_wines')
-    .select('id, producer, cuvee, appellation, region, color, vintage, grapes, drink_from, peak_from, peak_until, drink_until, serving_temp, decant_minutes, profile, cellar_bottles(id, reserved_for)')
+    .select('id, producer, cuvee, appellation, region, color, vintage, grapes, drink_from, peak_from, peak_until, drink_until, serving_temp, decant_minutes, profile, price_eur, cellar_bottles(id, reserved_for)')
   if (error) throw error
   const wines = (data as InvWine[]).map((w) => ({ ...w, free: w.cellar_bottles.filter((b) => includeReserved || !b.reserved_for).length }))
     .filter((w) => w.free > 0)
+  return { wines, text: wines.map((w) => describe(w)).join('\n') || '(cave vide)' }
+}
+
+const nameOf = (w: Pick<InvWine, 'appellation' | 'cuvee' | 'producer'>) => [w.appellation, w.cuvee, w.producer].filter(Boolean).join(' · ')
+
+/** Une ligne d'inventaire pour Claude ; le niveau de prix n'est donné que pour les accords. */
+function describe(w: InvWine & { free: number }, level?: Occasion | null) {
   const year = new Date().getFullYear()
-  const lines = wines.map((w) => {
-    const name = [w.appellation, w.cuvee, w.producer].filter(Boolean).join(' · ')
-    const garde = w.drink_until && year > w.drink_until ? 'PASSÉ, à boire d\'urgence'
-      : w.drink_until && year >= w.drink_until ? 'à boire cette année'
-      : w.drink_from && year < w.drink_from ? `à garder jusqu'en ${w.drink_from}`
-      : w.peak_from && w.peak_until && year >= w.peak_from && year <= w.peak_until ? 'à son apogée' : 'prêt'
-    return `- id=${w.id} | ${w.color} | ${name} ${w.vintage ?? 'NM'} | ${w.region ?? '?'} | ${w.grapes.join(', ') || '?'} | ${w.profile ?? ''} | garde : ${garde} | ${w.free} bouteille(s)`
-  })
-  return { wines, text: lines.join('\n') || '(cave vide)' }
+  const garde = w.drink_until && year > w.drink_until ? 'PASSÉ, à boire d\'urgence'
+    : w.drink_until && year >= w.drink_until ? 'à boire cette année'
+    : w.drink_from && year < w.drink_from ? `à garder jusqu'en ${w.drink_from}`
+    : w.peak_from && w.peak_until && year >= w.peak_from && year <= w.peak_until ? 'à son apogée' : 'prêt'
+  return `- id=${w.id} | ${w.color} | ${nameOf(w)} ${w.vintage ?? 'NM'} | ${w.region ?? '?'} | ${w.grapes.join(', ') || '?'} | ${w.profile ?? ''} | garde : ${garde} | ${w.free} bouteille(s)${level === undefined ? '' : ` | niveau : ${level ?? 'inconnu'}`}`
 }
 
 // ------------------------------------------------------------------ accords
@@ -332,9 +336,11 @@ const pairSchema = z.object({
   tip: z.string().nullable().describe('Conseil de service court (température, carafe) pour le premier choix'),
 })
 
-async function pair(db: SupabaseClient, body: { dish?: string; recipe_id?: string }) {
+async function pair(db: SupabaseClient, body: { dish?: string; recipe_id?: string; occasion?: string; avoid?: string[] }) {
   const dish = body.dish?.trim()
   if (!dish) throw new UserError('Quel plat ?')
+  const occasion = asOccasion(body.occasion) // absente : ancienne version de l'app, réponse comme avant
+  const avoid = Array.isArray(body.avoid) ? body.avoid.slice(0, 60) : []
   let details = ''
   if (body.recipe_id) {
     const { data: r } = await db.from('recipes')
@@ -342,12 +348,19 @@ async function pair(db: SupabaseClient, body: { dish?: string; recipe_id?: strin
     if (r) details = `Catégorie : ${r.category}. Ingrédients : ${(r.recipe_ingredients as unknown as { ingredients: { name: string } }[]).map((x) => x.ingredients.name).join(', ')}`
   }
   const [inv, validated] = await Promise.all([inventory(db), validatedPairings(db)])
+  const options = choices(inv.wines, occasion, avoid)
+  const seen = inv.wines.filter((w) => avoid.includes(w.id)).map(nameOf)
+  // Tout a déjà été proposé : inutile de payer un appel
+  if (seen.length && !options.length) return { styles: [], picks: [], buy: null, tip: null }
+  const cave = options.map((o) => describe(o.wine, occasion ? o.level : undefined)).join('\n') || '(cave vide)'
   const out = await ask(pairSchema, `${SOMMELIER}
-Dis d'abord quel type de vin va avec ce plat (1 à 3 styles, en termes simples), puis choisis dans SA cave les bouteilles qui vont le mieux. À accord égal, préfère les bouteilles à boire en priorité (passées, à boire cette année, à leur apogée) et n'ouvre pas une bouteille « à garder » sauf si c'est vraiment l'accord parfait. Si un de SES accords validés (déjà goûtés et bien notés) correspond au plat et que ce vin ou un vin proche est en cave, privilégie-le et dis-le. Si aucun vin de la cave ne va vraiment, picks peut être vide et propose quoi acheter.`, [
-    { type: 'text', text: `Plat : ${dish}\n${details}\n\nMa cave :\n${inv.text}\n\nMes accords validés :\n${validated}` },
+Dis d'abord quel type de vin va avec ce plat (1 à 3 styles, en termes simples), puis choisis dans SA cave les bouteilles qui vont le mieux. À accord égal, préfère les bouteilles à boire en priorité (passées, à boire cette année, à leur apogée) et n'ouvre pas une bouteille « à garder » sauf si c'est vraiment l'accord parfait. Si un de SES accords validés (déjà goûtés et bien notés) correspond au plat et que ce vin ou un vin proche est en cave, privilégie-le et dis-le. Si aucun vin de la cave ne va vraiment, picks peut être vide et propose quoi acheter.${occasion ? `
+${OCCASION_RULES[occasion]} Le niveau compare le prix du vin au reste de sa cave. Cette préférence passe avant l'urgence à boire, mais jamais avant l'accord avec le plat, et elle ne justifie pas d'ouvrir une bouteille « à garder ». Ne parle ni de prix ni de niveau dans tes raisons.` : ''}${seen.length ? `
+Il a déjà vu d'autres propositions et veut autre chose : ces vins ne sont plus dans la liste. Si rien ne va vraiment dans ce qui reste, laisse picks vide.` : ''}`, [
+    { type: 'text', text: `Plat : ${dish}\n${details}\n\nMa cave :\n${cave}\n\nMes accords validés :\n${validated}${seen.length ? `\n\nDéjà proposés, à ne pas reprendre : ${seen.join(' ; ')}` : ''}` },
   ])
-  const ids = new Set(inv.wines.map((w) => w.id))
-  return { ...out, styles: out.styles.slice(0, 3), picks: out.picks.filter((p) => ids.has(p.wine_id)) }
+  const ids = new Set(options.map((o) => o.wine.id))
+  return { ...out, styles: out.styles.slice(0, 3), picks: out.picks.filter((p) => ids.has(p.wine_id)).slice(0, 3) }
 }
 
 const cookSchema = z.object({
